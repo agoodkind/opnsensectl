@@ -9,9 +9,11 @@ import (
 //
 // The output lists service configuration requirements and supported verbs.
 //
-// For example:
+// Example:
 //
 //	Usage(os.Stdout)
+//	// Output:
+//	// usage: opnsensectl <verb> [args...]
 func Usage(out *os.File) {
 	fmt.Fprintln(out, "usage: opnsensectl <verb> [args...]")
 	fmt.Fprintln(out, "")

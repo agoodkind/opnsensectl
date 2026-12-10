@@ -8,7 +8,7 @@ import (
 	"path/filepath"
 
 	mwanv1 "goodkind.io/opnsensectl/gen/opnsense/v1"
-	"goodkind.io/opnsensectl/internal/configxform"
+	"goodkind.io/opnsensectl/internal/cli"
 )
 
 // configVerb enumerates `mwan opnsense config <verb>` sub-verbs.
@@ -96,31 +96,7 @@ func runConfigRead(args []string) int {
 }
 
 func runConfigWrite(args []string) int {
-	if len(args) != 1 {
-		fmt.Fprintln(os.Stderr, "usage: mwan opnsense config write FILE")
-		return 2
-	}
-
-	path := filepath.Clean(args[0])
-	cli, ctx, cancel, err := dialProbe()
-	if err != nil {
-		return printAndExit("config write", err)
-	}
-	defer cancel()
-	defer func() { _ = cli.Close() }()
-	content, err := os.ReadFile(path)
-	if err != nil {
-		return printAndExit("config write", fmt.Errorf("read %s: %w", path, err))
-	}
-
-	resp, err := cli.RPC().WriteConfigXML(ctx, content, "")
-	if err != nil {
-		return printAndExit("config write", err)
-	}
-
-	fmt.Printf("backup_path=%s bytes_written=%d\n", resp.BackupPath, resp.BytesWritten)
-
-	return 0
+	return cli.RunConfigWrite(args, os.Stdout, os.Stderr, dialProbe, printAndExit)
 }
 
 func runConfigBackup(args []string) int {
@@ -150,61 +126,14 @@ func runConfigBackup(args []string) int {
 // come from [opnsense.config.import] in TOML. The transform is local;
 // no daemon RPC is involved.
 func runConfigImport(args []string) int {
-	if len(args) != 1 {
-		fmt.Fprintln(os.Stderr, "usage: mwan opnsense config import SOURCE")
-		return 2
-	}
-
-	source := args[0]
-	cfg, err := loadOpnsenseConfig()
-	if err != nil {
-		return printAndExit("config import", err)
-	}
-
-	subsPath := cfg.OPNsense.ConfigImport.Substitutions
-	outputPath := cfg.OPNsense.ConfigImport.Output
-	if subsPath == "" {
-		return printAndExit(
-			"config import",
-			fmt.Errorf("[opnsense.config.import].substitutions is required in %s", cfg.Source),
-		)
-	}
-
-	if outputPath == "" {
-		return printAndExit(
-			"config import",
-			fmt.Errorf("[opnsense.config.import].output is required in %s", cfg.Source),
-		)
-	}
-
-	cleanInput := filepath.Clean(source)
-	cleanSubs := filepath.Clean(subsPath)
-	cleanOutput := filepath.Clean(outputPath)
-
-	// Path values come from operator-supplied source path and TOML keys;
-	// filepath.Clean strips any `..` traversal (gosec G304 mitigation).
-	inputBytes, err := os.ReadFile(cleanInput)
-	if err != nil {
-		return printAndExit("config import", fmt.Errorf("read %s: %w", cleanInput, err))
-	}
-
-	subs, err := configxform.Load(cleanSubs)
-	if err != nil {
-		return printAndExit("config import", fmt.Errorf("load substitutions: %w", err))
-	}
-
-	transformed, err := configxform.Apply(inputBytes, subs)
-	if err != nil {
-		return printAndExit("config import", fmt.Errorf("apply transform: %w", err))
-	}
-
-	if err := writeOutputAtomic(cleanOutput, transformed); err != nil {
-		return printAndExit("config import", fmt.Errorf("write %s: %w", cleanOutput, err))
-	}
-
-	fmt.Printf("config import: bytes=%d output=%s\n", len(transformed), cleanOutput)
-
-	return 0
+	return cli.RunConfigImport(
+		args,
+		os.Stdout,
+		os.Stderr,
+		loadOpnsenseConfig,
+		writeOutputAtomic,
+		printAndExit,
+	)
 }
 
 // writeOutputAtomic writes content to dest atomically by creating a
