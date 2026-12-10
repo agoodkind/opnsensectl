@@ -1,4 +1,6 @@
-# golangci-lint: generated_at=2026-11-10T10:34:20Z
+# golangci-lint: generated_at=2026-12-10T04:57:31Z
+cmd/opnsensectl/opnsense_drain.go:284:10: main.drainHub is missing fields mu, client, chardev, epoch, toClient (exhaustruct_v5)	# golangci-lint:first_added=2026-12-10T04:57:31Z last_seen=2026-12-10T04:57:31Z
+cmd/opnsensectl/opnsense_file.go:82:8: main.transferWatchdog is missing fields last, stalled, once (exhaustruct_v5)	# golangci-lint:first_added=2026-12-10T04:57:31Z last_seen=2026-12-10T04:57:31Z
 cmd/opnsensectl/main.go:16:20: Magic number: 2, in <condition> detected (mnd)	# golangci-lint:first_added=2026-11-08T23:05:35Z last_seen=2026-11-10T10:34:20Z
 cmd/opnsensectl/main_test.go:28:3: return with no blank line before (nlreturn)	# golangci-lint:first_added=2026-11-08T23:05:35Z last_seen=2026-11-10T10:34:20Z
 cmd/opnsensectl/opnsense.go:73:10: Magic number: 2, in <return> detected (mnd)	# golangci-lint:first_added=2026-11-08T23:05:35Z last_seen=2026-11-10T10:34:20Z
