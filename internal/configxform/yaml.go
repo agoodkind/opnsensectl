@@ -7,7 +7,7 @@ import (
 	"log/slog"
 	"os"
 
-	"go.yaml.in/yaml/v3"
+	"go.yaml.in/yaml/v4"
 )
 
 // Substitutions is the operator-supplied table that drives the transform.

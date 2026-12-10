@@ -43,12 +43,19 @@ func (s *emailSink) send(
 	}
 
 	outgoing := mailer.Message{
-		To:      s.to,
-		Subject: buildSubject(s.subjectPrefix, level, message),
-		Body:    buildBody(message, attrs),
-		From:    s.from,
-		Name:    "",
-		Caller:  s.caller,
+		Report:      nil,
+		Content:     nil,
+		Preheader:   "",
+		To:          s.to,
+		Subject:     buildSubject(s.subjectPrefix, level, message),
+		Body:        buildBody(message, attrs),
+		From:        s.from,
+		Name:        "",
+		Caller:      s.caller,
+		Tables:      nil,
+		HTML:        "",
+		Inlines:     nil,
+		Attachments: nil,
 	}
 	primaryErr := s.sendVia(ctx, "", outgoing)
 	if primaryErr == nil {
@@ -79,6 +86,7 @@ func (s *emailSink) sendVia(ctx context.Context, bindIface string, outgoing mail
 
 	attemptMailer := s.newMailer(mailer.Config{
 		SMTP2GOAPIKey:     s.apiKey,
+		SMTP2GOEndpoint:   "",
 		MsmtprcPath:       "",
 		DefaultFromDomain: defaultFromDomain,
 		BindInterface:     bindIface,
