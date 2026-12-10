@@ -31,9 +31,13 @@ import (
 // its tail silently. The MWN1 streaming protocol keeps fragments well
 // under that ceiling so chunks always fit.
 //
-// For example:
+// Example:
 //
 //	serial, err := OpenVirtioSerial("/dev/ttyV0.0", 115200, logger)
+//	if err != nil {
+//		return err
+//	}
+//	defer serial.Close()
 func OpenVirtioSerial(path string, baud uint32, log *slog.Logger) (io.ReadWriteCloser, error) {
 	if log == nil {
 		log = slog.Default()

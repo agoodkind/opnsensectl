@@ -10,12 +10,12 @@ import (
 	"io"
 	"log/slog"
 	"os"
-	"path/filepath"
 	"sync"
 	"sync/atomic"
 	"time"
 
 	mwanv1 "goodkind.io/opnsensectl/gen/opnsense/v1"
+	"goodkind.io/opnsensectl/internal/cli"
 	"goodkind.io/opnsensectl/internal/opnsense"
 )
 
@@ -159,62 +159,17 @@ func (w *transferWatchdog) failure(ctx context.Context, op string, err error) er
 // the same section. The transfer is bounded by a progress stall, not a fixed
 // deadline (see streamUpload).
 func runFilePush(args []string) int {
-	if len(args) != 2 {
-		fmt.Fprintln(os.Stderr, "usage: mwan opnsense file push SOURCE PATH")
-		return 2
-	}
-
-	source := filepath.Clean(args[0])
-	remotePath := args[1]
-	cfg, err := loadOpnsenseConfig()
-	if err != nil {
-		return printAndExit("file push", err)
-	}
-
-	chunk, err := requireProbeUploadChunk(cfg)
-	if err != nil {
-		return printAndExit("file push", err)
-	}
-
-	stall, err := requireProbeTransferStall(cfg)
-	if err != nil {
-		return printAndExit("file push", err)
-	}
-
-	payload, err := os.ReadFile(source)
-	if err != nil {
-		return printAndExit("file push", fmt.Errorf("read %s: %w", source, err))
-	}
-
-	cli, ctx, cancel, err := dialProbeTransfer()
-	if err != nil {
-		return printAndExit("file push", err)
-	}
-	defer cancel()
-	defer func() { _ = cli.Close() }()
-
-	header := &mwanv1.TransferHeader{
-		Path:             remotePath,
-		Direction:        mwanv1.TransferDirection_TRANSFER_DIRECTION_WRITE,
-		FinishStep:       mwanv1.FinishStep_FINISH_STEP_REPLACE,
-		ResumeTransferId: "",
-		ResumeFromOffset: 0,
-		Label:            "",
-		TotalSize:        int64(len(payload)),
-	}
-	term, err := streamUpload(ctx, cli, header, payload, chunk, stall)
-	if err != nil {
-		return printAndExit("file push", err)
-	}
-
-	fmt.Printf(
-		"file push: bytes=%d sha256=%s backup_path=%s\n",
-		term.GetTotalBytes(),
-		term.GetSha256Hex(),
-		term.GetBackupPath(),
+	return cli.RunFilePush(
+		args,
+		os.Stdout,
+		os.Stderr,
+		loadOpnsenseConfig,
+		requireProbeUploadChunk,
+		requireProbeTransferStall,
+		dialProbeTransfer,
+		streamUpload,
+		printAndExit,
 	)
-
-	return 0
 }
 
 // streamUpload runs a WRITE-direction transfer over the TransferService Upload
@@ -360,107 +315,13 @@ func uploadChunks(
 // locally. Like the push path, it is bounded by a progress stall watchdog rather
 // than a fixed deadline, so a large download never fails just for being slow.
 func runFilePull(args []string) int {
-	if len(args) != 2 {
-		fmt.Fprintln(os.Stderr, "usage: mwan opnsense file pull PATH DEST")
-		return 2
-	}
-
-	remotePath := args[0]
-	dest := filepath.Clean(args[1])
-	cfg, err := loadOpnsenseConfig()
-	if err != nil {
-		return printAndExit("file pull", err)
-	}
-
-	stall, err := requireProbeTransferStall(cfg)
-	if err != nil {
-		return printAndExit("file pull", err)
-	}
-
-	cli, ctx, cancel, err := dialProbeTransfer()
-	if err != nil {
-		return printAndExit("file pull", err)
-	}
-	defer cancel()
-	defer func() { _ = cli.Close() }()
-
-	wd := startTransferWatchdog(cancel, stall)
-	defer wd.stop()
-
-	stream, err := cli.TransferClient().Upload(ctx)
-	if err != nil {
-		return printAndExit("file pull", fmt.Errorf("open stream: %w", err))
-	}
-
-	if sendErr := stream.Send(&mwanv1.UploadRequest{
-		Body: &mwanv1.UploadRequest_Header{
-			Header: &mwanv1.TransferHeader{
-				Path:             remotePath,
-				Direction:        mwanv1.TransferDirection_TRANSFER_DIRECTION_READ,
-				FinishStep:       mwanv1.FinishStep_FINISH_STEP_UNSPECIFIED,
-				ResumeTransferId: "",
-				ResumeFromOffset: 0,
-				Label:            "",
-				TotalSize:        0,
-			},
-		},
-	}); sendErr != nil {
-		return printAndExit("file pull", fmt.Errorf("send header: %w", sendErr))
-	}
-
-	if closeErr := stream.CloseSend(); closeErr != nil {
-		return printAndExit("file pull", fmt.Errorf("close send: %w", closeErr))
-	}
-
-	hasher := sha256.New()
-	total := int64(0)
-	out, err := os.Create(dest)
-	if err != nil {
-		return printAndExit("file pull", fmt.Errorf("create %s: %w", dest, err))
-	}
-
-	defer func() {
-		if closeErr := out.Close(); closeErr != nil {
-			slog.WarnContext(ctx, "file pull: close dest", "err", closeErr, "path", dest)
-		}
-	}()
-
-	for {
-		msg, recvErr := stream.Recv()
-		if errors.Is(recvErr, io.EOF) {
-			break
-		}
-
-		if recvErr != nil {
-			return printAndExit("file pull", wd.failure(ctx, "recv", recvErr))
-		}
-
-		if data := msg.GetData(); data != nil {
-			buf := data.GetData()
-			if _, hashErr := hasher.Write(buf); hashErr != nil {
-				return printAndExit("file pull", fmt.Errorf("hash: %w", hashErr))
-			}
-
-			if _, writeErr := out.Write(buf); writeErr != nil {
-				return printAndExit("file pull", fmt.Errorf("write %s: %w", dest, writeErr))
-			}
-
-			total += int64(len(buf))
-			wd.markProgress()
-		}
-
-		if term := msg.GetTerminal(); term != nil {
-			fmt.Printf(
-				"file pull: bytes=%d sha256=%s server_sha256=%s dest=%s\n",
-				total,
-				hex.EncodeToString(hasher.Sum(nil)),
-				term.GetSha256Hex(),
-				dest,
-			)
-
-			return 0
-		}
-	}
-
-	return 0
+	return cli.RunFilePull(
+		args,
+		os.Stdout,
+		os.Stderr,
+		loadOpnsenseConfig,
+		requireProbeTransferStall,
+		dialProbeTransfer,
+		printAndExit,
+	)
 }

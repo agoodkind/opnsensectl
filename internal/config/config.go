@@ -245,9 +245,25 @@ func LoadFile(path string) (*Config, error) {
 // file's API key. Keys outside the [opnsense.*] and [email] tables are ignored,
 // which is what lets it read the gateway configuration.
 func loadFile(path string) (*Config, error) {
-	data, err := os.ReadFile(filepath.Clean(path))
+	resolved, err := filepath.EvalSymlinks(filepath.Clean(path))
 	if err != nil {
 		slog.Error("opnsense config: read failed", "path", path, "err", err)
+
+		return nil, fmt.Errorf("opnsense config: read %s: %w", path, err)
+	}
+
+	root, err := os.OpenRoot(filepath.Dir(resolved))
+	if err != nil {
+		slog.Error("opnsense config: read failed", "path", path, "err", err)
+
+		return nil, fmt.Errorf("opnsense config: read %s: %w", path, err)
+	}
+
+	defer func() { _ = root.Close() }()
+	data, err := root.ReadFile(filepath.Base(resolved))
+	if err != nil {
+		slog.Error("opnsense config: read failed", "path", path, "err", err)
+
 		return nil, fmt.Errorf("opnsense config: read %s: %w", path, err)
 	}
 

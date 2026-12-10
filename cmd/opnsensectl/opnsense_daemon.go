@@ -5,9 +5,9 @@ import (
 	"fmt"
 	"log/slog"
 	"os"
-	"path/filepath"
 
 	mwanv1 "goodkind.io/opnsensectl/gen/opnsense/v1"
+	"goodkind.io/opnsensectl/internal/cli"
 	"goodkind.io/opnsensectl/internal/opnsense"
 	"goodkind.io/opnsensectl/internal/version"
 )
@@ -264,62 +264,17 @@ func runDaemonMarkHealthy() int {
 // returns the canonical sha256 in the terminal, which a follow-up `daemon
 // stage` refers to.
 func runDaemonPush(args []string) int {
-	if len(args) != 1 {
-		fmt.Fprintln(os.Stderr, "usage: mwan opnsense daemon push BINARY")
-		return 2
-	}
-
-	binaryPath := filepath.Clean(args[0])
-	cfg, err := loadOpnsenseConfig()
-	if err != nil {
-		return printAndExit("daemon push", err)
-	}
-
-	chunk, err := requireProbeUploadChunk(cfg)
-	if err != nil {
-		return printAndExit("daemon push", err)
-	}
-
-	stall, err := requireProbeTransferStall(cfg)
-	if err != nil {
-		return printAndExit("daemon push", err)
-	}
-
-	content, err := os.ReadFile(binaryPath)
-	if err != nil {
-		return printAndExit("daemon push", fmt.Errorf("read %s: %w", binaryPath, err))
-	}
-
-	cli, ctx, cancel, err := dialProbeTransfer()
-	if err != nil {
-		return printAndExit("daemon push", err)
-	}
-	defer cancel()
-	defer func() { _ = cli.Close() }()
-
-	header := &mwanv1.TransferHeader{
-		Path:             filepath.Join("/usr/local/sbin", "mwan-opnsense"),
-		Direction:        mwanv1.TransferDirection_TRANSFER_DIRECTION_WRITE,
-		FinishStep:       mwanv1.FinishStep_FINISH_STEP_STAGE,
-		ResumeTransferId: "",
-		ResumeFromOffset: 0,
-		Label:            "",
-		TotalSize:        int64(len(content)),
-	}
-	term, err := streamUpload(ctx, cli, header, content, chunk, stall)
-	if err != nil {
-		return printAndExit("daemon push", err)
-	}
-
-	fmt.Printf(
-		"daemon push: bytes=%d sha256=%s staged_path=%s\n",
-		term.GetTotalBytes(),
-		term.GetSha256Hex(),
-		term.GetStagedPath(),
+	return cli.RunDaemonPush(
+		args,
+		os.Stdout,
+		os.Stderr,
+		loadOpnsenseConfig,
+		requireProbeUploadChunk,
+		requireProbeTransferStall,
+		dialProbeTransfer,
+		streamUpload,
+		printAndExit,
 	)
-	fmt.Printf("pushed sha256=%s\n", term.GetSha256Hex())
-
-	return 0
 }
 
 func runDaemonStage(args []string) int {
