@@ -19,6 +19,19 @@ permissions:
   contents: read
 
 jobs:
+  rust:
+    name: Check Rust workspace
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - run: cargo format --check
+      - run: cargo lint
+      - run: cargo clippy --locked --workspace --all-targets --no-default-features --target x86_64-unknown-linux-musl -- -D warnings
+      - run: cargo clippy --locked --workspace --all-targets --target x86_64-unknown-freebsd -- -D warnings
+      - run: cargo test --locked --workspace -- --nocapture
+
   go:
     uses: agoodkind/go-makefile/.github/workflows/_ci.yml@main
     # The reusable CI workflow runs the shared release build once per relevant

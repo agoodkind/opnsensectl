@@ -60,10 +60,32 @@ type drainHub struct {
 	toClient chan drainChunk
 }
 
-// setClient swaps the client and flushes any queued bytes from the prior
-// session, so a reconnecting bridge never receives the dead session's tail.
-// It also increments the epoch so the writer can drop any chunk it has already
-// dequeued but not yet written (the in-flight race that the queue flush cannot catch).
+// notifySocketEnv is the systemd notify socket. The drainer reports readiness
+// on it and stores the live chardev fd through it, which is what keeps the
+// chardev connected across a drainer restart.
+const notifySocketEnv = "NOTIFY_SOCKET"
+
+// hostDrainCommand is the chardev drainer service. It runs under a Type=notify
+// systemd unit, which sets notifySocketEnv.
+var hostDrainCommand = serviceCommand{
+	name: "host drain",
+	description: []string{
+		"Run the chardev drainer. It holds the qemu chardev open and relays it to the",
+		"bridge over the listen socket. systemd passes a stored chardev fd back through",
+		"LISTEN_FDS, LISTEN_PID, and LISTEN_FDNAMES after a restart; the drainer dials",
+		"the chardev fresh when they are absent.",
+	},
+	configDoc: "TOML file whose [opnsense.drain] sets chardev and listen",
+	environment: []serviceEnv{
+		{
+			name:    notifySocketEnv,
+			purpose: "systemd notify socket for readiness and the chardev fd store (a Type=notify unit sets it)",
+		},
+	},
+}
+
+// setClient discards queued bytes when a bridge reconnects.
+// A new session number also invalidates chunks a writer already took.
 func (h *drainHub) setClient(c net.Conn) {
 	h.mu.Lock()
 	old := h.client
@@ -113,30 +135,6 @@ func (h *drainHub) getChardev() net.Conn {
 	defer h.mu.Unlock()
 
 	return h.chardev
-}
-
-// notifySocketEnv is the systemd notify socket. The drainer reports readiness
-// on it and stores the live chardev fd through it, which is what keeps the
-// chardev connected across a drainer restart.
-const notifySocketEnv = "NOTIFY_SOCKET"
-
-// hostDrainCommand is the chardev drainer service. It runs under a Type=notify
-// systemd unit, which sets notifySocketEnv.
-var hostDrainCommand = serviceCommand{
-	name: "host drain",
-	description: []string{
-		"Run the chardev drainer. It holds the qemu chardev open and relays it to the",
-		"bridge over the listen socket. systemd passes a stored chardev fd back through",
-		"LISTEN_FDS, LISTEN_PID, and LISTEN_FDNAMES after a restart; the drainer dials",
-		"the chardev fresh when they are absent.",
-	},
-	configDoc: "TOML file whose [opnsense.drain] sets chardev and listen",
-	environment: []serviceEnv{
-		{
-			name:    notifySocketEnv,
-			purpose: "systemd notify socket for readiness and the chardev fd store (a Type=notify unit sets it)",
-		},
-	},
 }
 
 // runOPNsenseHostDrain runs the host-side chardev drainer. It holds the qemu
