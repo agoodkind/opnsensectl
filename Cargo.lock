@@ -804,6 +804,7 @@ name = "opnsense-proto"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "h2",
  "prost",
  "tempfile",
  "tokio",
