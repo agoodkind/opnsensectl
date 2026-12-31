@@ -1,0 +1,17 @@
+#!/usr/bin/env sh
+# PROVIDE: opnsensed
+# REQUIRE: LOGIN
+# KEYWORD: shutdown
+
+. /etc/rc.subr
+
+name="opnsensed"
+rcvar="${name}_enable"
+load_rc_config "$name"
+export PATH="/sbin:/bin:/usr/sbin:/usr/bin:/usr/local/sbin:/usr/local/bin"
+pidfile="/var/run/${name}.pid"
+required_files="/usr/local/etc/opnsensed.toml"
+command="/usr/sbin/daemon"
+command_args="-c -f -S -T ${name} -P ${pidfile} -p /var/run/${name}.service.pid /usr/local/sbin/opnsensed --config ${required_files} supervise"
+
+run_rc_command "$1"

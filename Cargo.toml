@@ -1,6 +1,7 @@
 [workspace]
 members = [
     "opnsense/*",
+    "packaging",
     "transport/*",
     "validation/live",
     "validation/replay",
@@ -71,3 +72,6 @@ transport-local = { path = "transport/local" }
 transport-serial = { path = "transport/serial" }
 tonic = { version = "0.14", features = ["transport"] }
 tokio-stream = { version = "0.1", features = ["net"] }
+opnsense-core = { path = "opnsense/core" }
+opnsense-proto = { path = "opnsense/proto" }
+futures = "0.3"
