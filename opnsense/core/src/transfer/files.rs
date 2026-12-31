@@ -64,8 +64,31 @@ impl PathPolicy {
     }
 }
 
+pub(crate) const XML_PREFIX: &str = ".opnsensed-xml.";
+
+fn xml_writer_file(name: &str) -> bool {
+    let Some((prefix, rest)) = name.split_at_checked(XML_PREFIX.len()) else {
+        return false;
+    };
+    if !prefix.eq_ignore_ascii_case(XML_PREFIX) {
+        return false;
+    }
+    let Some((key, suffix)) = rest.split_once('.') else {
+        return false;
+    };
+    key.len() == 64
+        && key.bytes().all(|byte| byte.is_ascii_hexdigit())
+        && (suffix.eq_ignore_ascii_case("pending")
+            || suffix.split_once('.').is_some_and(|(nonce, ext)| {
+                nonce.len() == 32
+                    && nonce.bytes().all(|byte| byte.is_ascii_hexdigit())
+                    && ext.eq_ignore_ascii_case("tmp")
+            }))
+}
+
 fn is_internal(name: &str) -> bool {
-    is_pending(name)
+    xml_writer_file(name)
+        || is_pending(name)
         || name.starts_with('.')
             && name
                 .rsplit_once(".upload.")
@@ -117,7 +140,7 @@ fn open_error(error: Errno) -> io::Error {
 /// Each operation uses one component relative to a directory the receiver
 /// already opened. A later parent rename cannot redirect an open or rename.
 #[derive(Clone)]
-pub(super) struct Directory(Arc<File>);
+pub(crate) struct Directory(Arc<File>);
 
 impl Directory {
     pub fn open(path: &Path, create: bool) -> io::Result<Self> {
@@ -168,7 +191,7 @@ impl Directory {
 }
 
 #[derive(Clone)]
-pub(super) struct Location {
+pub(crate) struct Location {
     pub directory: Directory,
     pub name: OsString,
 }
@@ -248,6 +271,12 @@ impl Location {
         target.stat()?;
         file.set_permissions(Permissions::from_mode(mode))?;
         file.sync_all()?;
+        self.rename_synced(file, target)
+    }
+
+    fn rename_synced(&self, file: &File, target: &Location) -> io::Result<()> {
+        self.check_identity(file)?;
+        target.stat()?;
         fs::renameat(
             &*self.directory.0,
             self.name.as_os_str(),
@@ -263,7 +292,7 @@ impl Location {
     }
 }
 
-pub(super) struct Pending {
+pub(crate) struct Pending {
     pub location: Location,
     pub file: File,
     published: bool,
@@ -275,6 +304,10 @@ impl Pending {
         let location = target
             .directory
             .file(format!(".opnsense.{}.tmp", new_id()?));
+        Self::create(location)
+    }
+
+    pub(crate) fn create(location: Location) -> io::Result<Self> {
         let file = location.create()?;
         Ok(Self {
             location,
@@ -285,6 +318,12 @@ impl Pending {
 
     pub fn rename(mut self, target: &Location, mode: u32) -> io::Result<()> {
         self.location.rename(&self.file, target, mode)?;
+        self.published = true;
+        Ok(())
+    }
+
+    pub(crate) fn rename_synced(mut self, target: &Location) -> io::Result<()> {
+        self.location.rename_synced(&self.file, target)?;
         self.published = true;
         Ok(())
     }

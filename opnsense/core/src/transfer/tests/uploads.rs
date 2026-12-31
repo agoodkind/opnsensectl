@@ -313,3 +313,46 @@ fn stage_and_snapshot_preserve_existing_content_and_accept_empty_payloads() {
     assert!(backup.to_str().unwrap().ends_with("-test.bak"));
     assert!(fs::read(spec.path).unwrap().is_empty());
 }
+
+#[test]
+fn expired_deployment_upload_preserves_active_previous_and_staged_executables() -> anyhow::Result<()>
+{
+    use crate::deployment::Releases;
+
+    let fixture = Fixture::new();
+    let manager = fixture.manager();
+    let releases = Releases::new(fixture.write.join("state"), fixture.write.join("releases"))?;
+    let source = fixture.write.join("opnsensed.staged");
+    let mut slots = Vec::new();
+    for contents in [b"previous", b"selected"] {
+        fs::write(&source, contents)?;
+        let hash = digest(contents);
+        releases.activate(&source, &hash)?;
+        let (_, path) = releases.select()?;
+        releases.confirm(&hash, &hash)?;
+        slots.push((path, contents));
+    }
+    fs::write(&source, b"next")?;
+    let mut spec = fixture.spec(8);
+    spec.path = fixture.write.join("opnsensed");
+    spec.finish = FinishStep::Stage;
+    let mut stale = manager.start(spec, None)?;
+    let id = stale.write_chunk(0, b"part")?.transfer_id;
+    drop(stale);
+    fs::File::open(fixture.record(&id))?.set_modified(SystemTime::UNIX_EPOCH)?;
+    assert_eq!(manager.gc()?, 1);
+    assert!(manager.status(&id)?.is_none());
+    assert!(
+        !fixture
+            .write
+            .join(format!(".opnsensed.upload.{id}"))
+            .exists()
+    );
+    assert_eq!(fs::read(source)?, b"next");
+    for (slot, contents) in slots {
+        assert_eq!(fs::read(slot)?, contents);
+    }
+    assert_eq!(releases.status()?.active, digest(b"selected"));
+    assert_eq!(releases.revert()?.active, digest(b"previous"));
+    Ok(())
+}

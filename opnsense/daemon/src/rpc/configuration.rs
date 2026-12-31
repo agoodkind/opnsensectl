@@ -54,7 +54,12 @@ impl ConfigurationService for Daemon {
         request: Request<BackupRequest>,
     ) -> Result<Response<BackupResponse>, Status> {
         let store = self.configuration.clone();
-        let backup = blocking(move || store.backup(&request.into_inner().label)).await?;
+        let cancel = self.shutdown.child_token();
+        let _guard = cancel.clone().drop_guard();
+        let backup = blocking(move || {
+            store.backup_while_active(&request.into_inner().label, || cancel.is_cancelled())
+        })
+        .await?;
         Ok(Response::new(BackupResponse {
             path: backup.path.display().to_string(),
             size: backup.size,

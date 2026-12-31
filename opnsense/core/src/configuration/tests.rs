@@ -7,6 +7,7 @@ use tempfile::TempDir;
 
 use super::*;
 
+mod interruptions;
 mod transform;
 
 const ORIGINAL: &str = "<opnsense><system><name>initial</name></system></opnsense>";
@@ -248,7 +249,14 @@ fn cancellation_at_backup_and_immediately_before_rename_keeps_the_original() {
             if at_backup {
                 store.backup_dir.exists()
             } else {
-                fs::read_dir(store.parent().unwrap()).unwrap().count() == 3
+                fs::read_dir(store.parent().unwrap()).unwrap().any(|entry| {
+                    let entry = entry.unwrap();
+                    entry
+                        .path()
+                        .extension()
+                        .is_some_and(|extension| extension == "tmp")
+                        && entry.metadata().unwrap().len() == UPDATED.len() as u64
+                })
             }
         };
         let error = store.edit(set("//name", "updated"), cancelled).unwrap_err();
@@ -270,12 +278,7 @@ fn partial_write_and_rename_failures_keep_the_original_and_backup() {
                 Err(io::Error::other("injected write failure"))
             };
         } else {
-            store.persist = |pending, target| {
-                pending
-                    .persist(target.parent().unwrap())
-                    .map(drop)
-                    .map_err(|error| error.error)
-            };
+            store.persist = |pending, target| pending.rename_synced(&target.directory.file("."));
         }
         assert!(
             store
@@ -283,6 +286,66 @@ fn partial_write_and_rename_failures_keep_the_original_and_backup() {
                 .is_err()
         );
         assert_original_and_backup(&store);
+    }
+}
+
+fn partial_chunk(dir: &Path) -> bool {
+    fs::read_dir(dir).unwrap().any(|entry| {
+        let meta = entry.unwrap().metadata().unwrap();
+        meta.is_file() && meta.len() == crate::transfer::CHUNK_SIZE as u64
+    })
+}
+
+#[test]
+fn cancel_a_standalone_backup_during_write_without_publishing_partial_xml() {
+    let xml = format!(
+        "<opnsense><pad>{}</pad></opnsense>",
+        "x".repeat(2 * crate::transfer::CHUNK_SIZE)
+    );
+    let (_dir, store) = fixture(&xml);
+    let error = store
+        .backup_while_active("test", || {
+            store.backup_dir.is_dir() && partial_chunk(&store.backup_dir)
+        })
+        .unwrap_err();
+    assert_eq!(
+        error.downcast_ref::<io::Error>().unwrap().kind(),
+        io::ErrorKind::Interrupted
+    );
+    assert_eq!(fs::read_dir(&store.backup_dir).unwrap().count(), 0);
+    assert_eq!(fs::read_to_string(&store.path).unwrap(), xml);
+}
+
+#[test]
+fn cancellation_during_each_xml_write_keeps_live_bytes_and_one_complete_backup() {
+    for edit in [
+        set("//name", "changed"),
+        Edit::Delete("//name".into()),
+        Edit::StripGatewayV6,
+        Edit::InjectGatewayV6("lab".into()),
+    ] {
+        let gateway = if matches!(edit, Edit::StripGatewayV6) {
+            "<gatewayv6>lab</gatewayv6>"
+        } else {
+            ""
+        };
+        let padding = "x".repeat(2 * crate::transfer::CHUNK_SIZE);
+        let xml = format!(
+            "<opnsense><name>before</name><interfaces><wan>{gateway}</wan></interfaces><pad>{padding}</pad></opnsense>"
+        );
+        let (_dir, store) = fixture(&xml);
+        let result = store.edit(edit, || partial_chunk(store.parent().unwrap()));
+        assert!(result.is_err_and(|e| {
+            e.downcast_ref::<io::Error>()
+                .is_some_and(|io| io.kind() == io::ErrorKind::Interrupted)
+        }));
+        assert_eq!(fs::read_to_string(&store.path).unwrap(), xml);
+        assert_eq!(fs::read_dir(store.parent().unwrap()).unwrap().count(), 2);
+        let backups = fs::read_dir(&store.backup_dir)
+            .unwrap()
+            .map(|entry| fs::read_to_string(entry.unwrap().path()).unwrap())
+            .collect::<Vec<_>>();
+        assert_eq!(backups, [xml]);
     }
 }
 
