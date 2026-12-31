@@ -1,0 +1,18 @@
+[package]
+name = "transport-guest"
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+anyhow.workspace = true
+clap.workspace = true
+serde.workspace = true
+tokio.workspace = true
+toml.workspace = true
+transport-core.workspace = true
+transport-serial.workspace = true
