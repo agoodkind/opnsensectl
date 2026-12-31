@@ -7,6 +7,7 @@ use std::fs::File;
 use std::fs::Permissions;
 use std::io::Write;
 use std::io::{self};
+use std::os::unix::fs::MetadataExt;
 use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
 use std::process::Command;
@@ -49,6 +50,20 @@ fn install(mut input: impl io::Read, path: &Path, mode: u32, managed: bool) -> R
         .set_permissions(Permissions::from_mode(mode))?;
     temporary.as_file().sync_all()?;
     if managed {
+        // FreeBSD loses the executable path of a live process after file replacement.
+        if path.try_exists()? {
+            let installed = path.symlink_metadata()?;
+            let candidate = temporary.as_file().metadata()?;
+            if installed.is_file()
+                && installed.mode() == candidate.mode()
+                && installed.uid() == candidate.uid()
+                && installed.gid() == candidate.gid()
+                && installed.len() == candidate.len()
+                && std::fs::read(path)? == std::fs::read(temporary.path())?
+            {
+                return Ok(());
+            }
+        }
         temporary.persist(path)?;
     } else {
         temporary.persist_noclobber(path)?;
@@ -80,6 +95,20 @@ pub fn settings(path: &Path, contents: &str) -> Result<()> {
 mod tests {
     use super::*;
     use std::fs;
+    #[test]
+    fn reinstall_keeps_an_unchanged_executable_linked() -> Result<()> {
+        let temp = tempfile::tempdir()?;
+        let dir = temp.path().canonicalize()?;
+        let program = dir.join("daemon");
+        install(&b"first"[..], &program, 0o755, true)?;
+        let running = File::open(&program)?;
+        install(&b"first"[..], &program, 0o755, true)?;
+        assert_eq!(program.metadata()?.ino(), running.metadata()?.ino());
+        install(&b"other"[..], &program, 0o755, true)?;
+        assert_ne!(program.metadata()?.ino(), running.metadata()?.ino());
+        assert_eq!(fs::read(program)?, b"other");
+        Ok(())
+    }
     #[test]
     fn reinstall_replaces_service_but_preserves_settings() -> Result<()> {
         let temp = tempfile::tempdir()?;

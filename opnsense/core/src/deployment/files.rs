@@ -96,6 +96,31 @@ impl Releases {
         super::activate(self, source, expected, now()?)
     }
 
+    /// Keep worker selection stable while a package installer updates both programs.
+    pub fn install_package(
+        &self,
+        executable: &Path,
+        check_first_start: impl FnOnce() -> Result<()>,
+        install: impl FnOnce() -> Result<()>,
+    ) -> Result<Record> {
+        let _guard = self.lock()?;
+        if let Some(old) = self.read()? {
+            if old.health == super::Health::Pending && old.previous.is_none() {
+                // A first installation can stop after selection but before service startup.
+                self.verify(&old.active)?;
+                ensure!(
+                    file_digest(executable)? == old.active,
+                    "Installed executable differs from pending release"
+                );
+                check_first_start()?;
+                return Ok(old);
+            }
+            super::check_activation(&old)?;
+        }
+        install()?;
+        super::activate(self, executable, &file_digest(executable)?, now()?)
+    }
+
     pub fn select(&self) -> Result<(Record, PathBuf)> {
         let _guard = self.lock()?;
         super::select(self, now()?)

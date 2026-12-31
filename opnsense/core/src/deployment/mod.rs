@@ -63,6 +63,14 @@ fn publish(repo: &impl Repository, record: Record) -> Result<Record> {
     Ok(record)
 }
 
+fn check_activation(old: &Record) -> Result<()> {
+    ensure!(
+        matches!(old.health, Health::Verified | Health::Blocked),
+        "Confirm or revert the pending worker before activating another release"
+    );
+    Ok(())
+}
+
 fn activate(repo: &impl Repository, source: &Path, expected: &str, now: u64) -> Result<Record> {
     let prior = repo.read()?;
     if let Some(ref old) = prior {
@@ -70,10 +78,7 @@ fn activate(repo: &impl Repository, source: &Path, expected: &str, now: u64) -> 
             repo.verify(expected)?;
             return Ok(old.clone());
         }
-        ensure!(
-            matches!(old.health, Health::Verified | Health::Blocked),
-            "Confirm or revert the pending worker before activating another release"
-        );
+        check_activation(old)?;
         if old.health == Health::Verified {
             repo.verify(&old.active)?;
         }
