@@ -155,11 +155,26 @@ pub fn restarted(action: Action, before: &[Service; 2], after: &[Service; 2]) ->
     }
 }
 
-pub fn journal(start: f64) -> Result<String> {
-    host(&[
+pub fn journal(start: f64, elapsed: f64) -> Result<String> {
+    journal_with(start, elapsed, host)
+}
+
+fn journal_with(
+    start: f64,
+    elapsed: f64,
+    read: impl FnOnce(&[&str]) -> Result<String>,
+) -> Result<String> {
+    let end = start + elapsed;
+    ensure!(
+        start.is_finite() && start > 0.0 && end.is_finite() && end > start,
+        "Specify a positive trial interval"
+    );
+    read(&[
         "journalctl",
         "--since",
         &format!("@{start:.6}"),
+        "--until",
+        &format!("@{end:.6}"),
         "--no-pager",
         "-u",
         BRIDGE,
@@ -183,6 +198,35 @@ mod tests {
             Storage::parse(&missing.replace("Max=4", "Max=0"))?,
             Storage::Disabled
         );
+        Ok(())
+    }
+
+    #[test]
+    fn delayed_journal_lookup_excludes_restarts_after_observation() -> Result<()> {
+        let log = journal_with(1000.25, 2.5, |args| {
+            let since = args
+                .iter()
+                .position(|v| *v == "--since")
+                .context("Missing start")?;
+            let until = args
+                .iter()
+                .position(|v| *v == "--until")
+                .context("Missing end")?;
+            let start = args[since + 1].trim_start_matches('@').parse::<f64>()?;
+            let end = args[until + 1].trim_start_matches('@').parse::<f64>()?;
+            let entries = [
+                (999.0, "dialed chardev"),
+                (1000.5, "adopted reclaimed chardev fd"),
+                (1003.0, "dialed chardev"),
+            ];
+            Ok(entries
+                .into_iter()
+                .filter(|(time, _)| (start..=end).contains(time))
+                .map(|(_, l)| l)
+                .collect::<Vec<_>>()
+                .join("\n"))
+        })?;
+        assert!(handoff(Action::DrainKill, &log, true));
         Ok(())
     }
 

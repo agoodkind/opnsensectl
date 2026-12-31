@@ -246,7 +246,7 @@ impl<'a> Live<'a> {
             interrupted |= !result.success() && result.code() != Some(124);
             status.push(result.to_string());
         }
-        let journal = services::journal(self.trigger.trigger)?;
+        let journal = services::journal(self.trigger.trigger, elapsed)?;
         fs::write(self.dir.join("services.log"), &journal)?;
         let action = self.trigger.trial.action;
         let retained = services::stored()?;

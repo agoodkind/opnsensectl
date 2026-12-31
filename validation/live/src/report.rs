@@ -47,6 +47,20 @@ impl Summary {
     }
 }
 
+/// Read Proxmox logs for just one completed interruption, even hours later.
+pub fn journal(directory: &std::path::Path) -> Result<String> {
+    #[derive(Deserialize)]
+    struct Interval {
+        trigger: f64,
+        elapsed: f64,
+    }
+    let path = directory.join("result.json");
+    let interval: Interval = serde_json::from_slice(
+        &fs::read(&path).with_context(|| format!("Read {}", path.display()))?,
+    )?;
+    crate::services::journal(interval.trigger, interval.elapsed)
+}
+
 // A failed recovery produces a trial result and a failure notice.
 pub fn summarize(dirs: &[PathBuf]) -> Result<Summary> {
     ensure!(!dirs.is_empty(), "Supply one or more run directories");
