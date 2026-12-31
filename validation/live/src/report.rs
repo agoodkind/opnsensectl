@@ -122,19 +122,28 @@ pub fn summarize(dirs: &[PathBuf]) -> Result<Summary> {
                 report.rejected.push((path, reason.into()));
                 continue;
             }
-            let row: Recorded = serde_json::from_slice(&fs::read(&record_path)?)
+            let mut row: Recorded = serde_json::from_slice(&fs::read(&record_path)?)
                 .with_context(|| format!("Read {}", record_path.display()))?;
             ensure!(
                 row.trial == trials[number - 1],
                 "Trial {number} differs from its schedule"
             );
             let evidence = row.evidence;
-            if evidence.verdict() == "invalid" || row.verdict == "invalid" {
+            let measured = evidence.verdict();
+            if measured == "invalid" || row.verdict == "invalid" {
                 report.rejected.push((path, "invalid".into()));
                 continue;
             }
+            // Early reports inferred a guest agent outage from a failed worker lookup.
+            if evidence.qga_status.is_none()
+                && row.verdict == "kernel-stall"
+                && evidence.tail >= 3
+                && measured == "unclassified-outage"
+            {
+                row.verdict = measured.to_owned();
+            }
             ensure!(
-                row.verdict == evidence.verdict() || row.verdict == "observer-error",
+                row.verdict == measured || row.verdict == "observer-error",
                 "Verdict disagrees with measurements for trial {number}"
             );
             if seen[number - 1] {
@@ -240,6 +249,36 @@ mod tests {
                 .err()
                 .is_some_and(|e| e.to_string().contains("control results"))
         );
+        Ok(())
+    }
+
+    #[test]
+    fn older_worker_failures_cannot_confirm_guest_agent_outages() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let root = dir.path();
+        fs::write(root.join("version"), "older build")?;
+        let trial = root.join("1-1");
+        fs::create_dir(&trial)?;
+        let mut result = json!({
+            "number":1,"series":"survival","activity":"pull","action":"bridge_restart",
+            "size":64,"cut":16,"inflight":1,"elapsed":181.0,"handoff":1,
+            "agent_alive":0,"agent_samples":31,"samples":3400,"hits":4,"tail":3,
+            "verdict":"kernel-stall"
+        });
+        let dirs = [root.to_owned()];
+        let record = trial.join("result.json");
+        fs::write(&record, result.to_string())?;
+        let archived = summarize(&dirs)?;
+        assert_eq!(archived.verdicts["unclassified-outage"], 1);
+        assert_eq!(archived.anomalies[&1].0, "unclassified-outage");
+        result["qga_status"] = json!("responsive");
+        fs::write(&record, result.to_string())?;
+        assert!(summarize(&dirs).is_err());
+        result["qga_status"] = json!("unavailable");
+        fs::write(record, result.to_string())?;
+        let confirmed = summarize(&dirs)?;
+        assert_eq!(confirmed.verdicts["kernel-stall"], 1);
+        assert!(!confirmed.passed());
         Ok(())
     }
 

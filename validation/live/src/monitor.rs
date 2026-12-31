@@ -184,6 +184,21 @@ pub struct Counts {
     pub tail: usize,
 }
 
+impl Counts {
+    fn since(start: Instant, samples: impl IntoIterator<Item = (Instant, bool)>) -> Self {
+        let mut counts = Self::default();
+        for (time, hit) in samples {
+            if time < start {
+                continue;
+            }
+            counts.samples += 1;
+            counts.hits += usize::from(hit);
+            counts.tail = if hit { counts.tail + 1 } else { 0 };
+        }
+        counts
+    }
+}
+
 pub struct Sampler {
     stop: mpsc::Sender<()>,
     worker: Option<JoinHandle<Result<Trace>>>,
@@ -232,16 +247,7 @@ impl Sampler {
 
     pub fn finish(mut self, start: Instant) -> Result<Counts> {
         let trace = self.join()?;
-        let mut counts = Counts::default();
-        for (time, hit) in trace.samples {
-            if time < start {
-                continue;
-            }
-            counts.samples += 1;
-            counts.hits += usize::from(hit);
-            counts.tail = if hit { counts.tail + 1 } else { 0 };
-        }
-        Ok(counts)
+        Ok(Counts::since(start, trace.samples))
     }
 }
 
@@ -258,6 +264,50 @@ impl Drop for Sampler {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::trial::Evidence;
+    use crate::trial::GuestAgent;
+    use crate::trial::WINDOW;
+
+    #[test]
+    fn require_a_final_run_of_cpu_matches_and_an_independent_agent_outage() -> Result<()> {
+        let symbols = Symbols::parse(
+            "ffffffff81001000 10 T virtqueue_poll\nffffffff82001000 20 T lock_delay",
+        )?;
+        let trace = "RIP=ffffffff8100100f CPL=0 HLT=0\nRIP=ffffffff82001001 CPL=0 HLT=0";
+        let matching = symbols.inspect(trace)?.0;
+        let other = symbols.inspect(&trace.replacen("CPL=0", "CPL=3", 1))?.0;
+        let start = Instant::now();
+        let end = start + Duration::from_secs_f64(WINDOW);
+        let mut samples = vec![(start - SAMPLE_PERIOD, matching)];
+        let mut time = start + SAMPLE_PERIOD;
+        while time <= end {
+            samples.push((
+                time,
+                if time == start + SAMPLE_PERIOD || end - time < 3 * SAMPLE_PERIOD {
+                    matching
+                } else {
+                    other
+                },
+            ));
+            time += SAMPLE_PERIOD;
+        }
+        let counts = Counts::since(start, samples);
+        assert_eq!((counts.samples, counts.hits, counts.tail), (3600, 4, 3));
+        let mut evidence = Evidence {
+            samples: counts.samples,
+            hits: counts.hits,
+            tail: counts.tail,
+            agent_samples: 30,
+            inflight: 1,
+            elapsed: WINDOW,
+            qga_status: Some(GuestAgent::Unavailable),
+            ..Evidence::default()
+        };
+        assert_eq!(evidence.verdict(), "kernel-stall");
+        evidence.qga_status = Some(GuestAgent::Responsive);
+        assert_eq!(evidence.verdict(), "worker-unconfirmed");
+        Ok(())
+    }
 
     #[test]
     fn require_running_kernel_code_on_distinct_cpus() -> Result<()> {

@@ -115,10 +115,14 @@ pub fn decode_reply(raw: &[u8]) -> Result<String> {
     Ok(reply.out_data.unwrap_or_default())
 }
 
-pub fn guest(args: &[&str]) -> Result<String> {
+pub(crate) fn guest_reply(args: &[&str]) -> Result<String> {
     let mut request = vec!["qm", "guest", "exec", "162", "--timeout", "20", "--"];
     request.extend_from_slice(args);
-    let response = run(25, &request)?;
+    run(25, &request)
+}
+
+pub fn guest(args: &[&str]) -> Result<String> {
+    let response = guest_reply(args)?;
     decode_reply(response.as_bytes()).with_context(|| format!("Run {} in VM 162", args[0]))
 }
 

@@ -123,12 +123,23 @@ impl Recovery {
     }
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum GuestAgent {
+    Responsive,
+    Unavailable,
+    Unknown,
+}
+
 #[derive(Debug, Default, Serialize, Deserialize)]
 pub struct Evidence {
     pub inflight: u8,
     pub elapsed: f64,
     pub handoff: u8,
+    /// Historic reports use this field for a successful worker PID query.
     pub agent_alive: u8,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub qga_status: Option<GuestAgent>,
     pub agent_samples: usize,
     pub samples: usize,
     pub hits: usize,
@@ -139,13 +150,27 @@ pub struct Evidence {
 
 impl Evidence {
     pub fn verdict(&self) -> &'static str {
-        if self.inflight != 1 || self.samples == 0 || self.agent_samples == 0 {
+        if self.inflight != 1
+            || self.samples == 0
+            || self.agent_samples == 0
+            || self.hits > self.samples
+            || self.tail > self.hits
+            || self.agent_alive > 1
+            || (self.agent_alive == 1
+                && self
+                    .qga_status
+                    .is_some_and(|status| status != GuestAgent::Responsive))
+        {
             return "invalid";
         }
         match self.replies.recovery {
             None if self.elapsed < WINDOW => "incomplete",
             None if self.agent_alive == 1 => "channel-stall",
-            None if self.tail >= 3 => "kernel-stall",
+            None if self.qga_status == Some(GuestAgent::Responsive) => "worker-unconfirmed",
+            None if self.qga_status == Some(GuestAgent::Unknown) => "observer-error",
+            None if self.qga_status == Some(GuestAgent::Unavailable) && self.tail >= 3 => {
+                "kernel-stall"
+            }
             None => "unclassified-outage",
             Some(_) if self.agent_alive != 1 => "observer-error",
             Some(_) if self.handoff != 1 => "handoff-failed",
@@ -179,10 +204,10 @@ mod tests {
     #[test]
     fn distinguish_stalls_from_bad_observations() {
         let mut event = Evidence {
-            samples: 50,
-            agent_samples: 3,
+            samples: 1200,
+            agent_samples: 10,
             agent_alive: 1,
-            hits: 2,
+            hits: 4,
             inflight: 1,
             handoff: 1,
             elapsed: 60.0,
@@ -190,13 +215,33 @@ mod tests {
         };
         assert_eq!(event.verdict(), "incomplete");
         event.elapsed = 181.0;
+        event.samples = 3600;
+        event.agent_samples = 30;
         assert_eq!(event.verdict(), "channel-stall");
         event.agent_alive = 0;
         event.tail = 4;
+        assert_eq!(event.verdict(), "unclassified-outage");
+        event.qga_status = Some(GuestAgent::Responsive);
+        assert_eq!(event.verdict(), "worker-unconfirmed");
+        event.qga_status = Some(GuestAgent::Unknown);
+        assert_eq!(event.verdict(), "observer-error");
+        event.qga_status = Some(GuestAgent::Unavailable);
         assert_eq!(event.verdict(), "kernel-stall");
+        event.tail = 2;
+        assert_eq!(event.verdict(), "unclassified-outage");
+        event.tail = 5;
+        assert_eq!(event.verdict(), "invalid");
+        event.tail = 3;
+        event.hits = 3601;
+        assert_eq!(event.verdict(), "invalid");
+        event.hits = 4;
         event.agent_alive = 1;
+        assert_eq!(event.verdict(), "invalid");
+        event.qga_status = Some(GuestAgent::Responsive);
         event.tail = 0;
-        event.replies.recovery = Some(3.0);
+        for index in 0..=PROBES {
+            event.replies.observe(3.0 + index as f64 * 0.05, true);
+        }
         assert_eq!(event.verdict(), "transient");
         event.handoff = 0;
         assert_eq!(event.verdict(), "handoff-failed");
