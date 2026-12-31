@@ -1,0 +1,88 @@
+original	case	exercise
+1	E01	Stop the OPNsense management daemon while its serial reader waits for input.
+2	F11	Cancel a change to an OPNsense XML value by XPath during the write.
+3	F11	Cancel deletion of an OPNsense XML value by XPath during the write.
+4	F09	Cancel removal of an IPv6 gateway. Repeat during gateway insertion.
+5	F10	Cancel a configuration backup while OPNsense writes it to disk.
+6	F11	Cancel a streamed read of OPNsense XML selected by XPath.
+7	D05	Cancel a guest command while OPNsense captures its output.
+8	D06	Cancel a guest command that ignores termination.
+9	E22	Stop the OPNsense daemon while it receives an upload chunk.
+10	B06	Stop the OPNsense daemon after it acknowledges an upload chunk and before it receives another.
+11	B10	Cancel a serial connection during the initial handshake.
+12	B09	Cancel a Proxmox client during its reconnect delay.
+13	B15	Cancel a guest command, a query and a file transfer on concurrent streams.
+14	E07	Compare an intentional stop of the OPNsense management service with a remote restart request.
+15	E02	Keep a guest command blocked until the OPNsense service reaches its shutdown deadline.
+16	E02	Force the FreeBSD supervisor to terminate a worker after graceful shutdown fails.
+17	E06	Force an OPNsense request handler to fail during a command.
+18	A11	Compare cancellation of a simulated serial read with an idle FreeBSD serial read.
+19	B11	End multiple serial sessions. Check port ownership between sessions and after final shutdown.
+20	D11	Restart OPNsense management with abandoned temporary upload files on disk.
+21	E11	Start a new executable and force a crash before health confirmation. Observe which executable starts next.
+22	E14	Restart a healthy OPNsense deployment with a pending verification record.
+23	E13	Fail health verification on a router without a previous executable.
+24	E14	Start OPNsense management without a pending verification record.
+25	E04	Compare the FreeBSD supervisor and worker process IDs with running processes at startup.
+26	E12	Check health verification after each consecutive automatic worker restart.
+27	E03	Stop the FreeBSD supervisor intentionally and check whether any worker restarts.
+28	E02	Block an OPNsense worker beyond the service stop deadline.
+29	E04	Check the OPNsense worker process ID after each automatic restart.
+30	E04	Start OPNsense management with stale process ID records.
+31	E03	Compare a deliberate FreeBSD supervisor stop with an unexpected worker crash.
+32	E01	Stop an idle OPNsense management service and check which process owns its serial device.
+33	E02	Stop a historical OPNsense management build while idle. Check for a surviving worker.
+34	E07	Request a remote restart of an idle OPNsense daemon. Verify its running version.
+35	E17	Restart OPNsense management through the FreeBSD service manager and inspect the running build.
+36	E01	Interrupt an idle OPNsense worker and inspect its process group.
+37	E22	Stop the OPNsense daemon during a 17 MiB executable upload.
+38	E07	Request an OPNsense daemon restart before an executable upload finishes.
+39	D11	Kill an OPNsense upload receiver and inspect temporary files after restart.
+40	E22	Stop the OPNsense daemon during a 99,750-byte configuration read.
+41	D06	Terminate a long guest command while standard input still contains unread bytes.
+42	F10	Interrupt an OPNsense configuration replacement during an XPath edit.
+43	B15	Stop the OPNsense daemon during a concurrent command, upload and XML query.
+44	D12	Stop the OPNsense daemon during resumption of a partial upload.
+45	B08	Stop the OPNsense daemon during 50 concurrent version requests.
+46	B02	Stop the OPNsense daemon after 50 sequential reads of a large configuration.
+47	B07	Abandon an executable deployment and immediately query the running version and deployment status.
+48	B07	Restore a clean snapshot. Abandon a deployment and immediately query the running version and deployment status.
+49	B10	Restart only the guest worker during a serial transfer.
+50	B10	Restart only the Proxmox bridge during a serial transfer.
+51	B10	Restart the Proxmox bridge and OPNsense worker together during a serial transfer.
+52	B06	Cancel a transfer with a queued chunk and immediately start a new guest command.
+53	E07	Deploy and restart an OPNsense daemon with guest networking disabled.
+54	E12	Make a new OPNsense executable exit before its first health confirmation.
+55	E12	Crash a new OPNsense executable repeatedly and verify that reversion stops the restart loop.
+56	E13	Fail a deployment on a router without a previous executable.
+57	E14	Confirm a new OPNsense executable as healthy and restart the service.
+58	E15	Revert an OPNsense executable over the serial connection and verify its running version.
+59	E17	Compare a newly installed executable with an older running OPNsense process.
+60	E08	Replace the OPNsense executable by atomic rename and restart its service.
+61	D14	Remove expired transfer records and verify that deployment executables remain available.
+62	A02	Run QEMU Guest Agent alongside OPNsense management on separate serial ports.
+63	A02	Cold boot OPNsense with QEMU Guest Agent on the first numbered port.
+64	A04	Give OPNsense management an incorrect device path and verify that QEMU Guest Agent keeps its own port.
+65	A03	Reverse serial controller order and verify that OPNsense selects its management port by name.
+66	A04	Remove the serial device path before starting OPNsense management.
+67	A05	Change virtual serial hardware. Compare a router reboot with a full VM stop and start.
+68	A09	Kill the guest transport halfway through a serial message.
+69	A10	Force repeated guest transport restarts and verify each session handshake.
+70	B11	End a serial session and inspect device ownership while OPNsense creates another session.
+71	B08	Start a second Proxmox request while a first client still uses its stream.
+72	C13	Reboot OPNsense. Check management commands and QEMU Guest Agent independently.
+73	G17	Restore a snapshot from before management software installation. Reinstall that software and verify command execution.
+74	G01	Disable OPNsense networking. Back up the router configuration and request a supervised daemon restart.
+75	H11	Disable guest networking and verify that the serial console still permits recovery.
+76	G17	Request an OPNsense command while QEMU Guest Agent starts late.
+77	H11	Compare command failure with a missing OPNsense daemon, a stalled connection and an incorrect port.
+78	B09	Restart OPNsense with an old host session open and check whether heartbeat probes detect the stale session.
+79	B09	Keep a client waiting for a connection and verify that a later client can still connect.
+80	E16	Stop an OPNsense deployment after renaming its temporary executable but before activating it.
+81	D11	Kill the OPNsense daemon halfway through writing a temporary upload file.
+82	D12	Restart OPNsense with bytes beyond a recorded upload offset and resume that upload.
+83	D13	Corrupt a resumed upload before OPNsense verifies its final digest.
+84	E01	Repeatedly stop and start the OPNsense daemon. Count serial port owners after each change.
+85	E07	Deploy and restart OPNsense management repeatedly. Check the running version after each restart.
+86	E22	Stop OPNsense management repeatedly under load and inspect temporary files after each shutdown.
+87	A10	Force repeated restarts of the guest transport and record every connection handshake.
