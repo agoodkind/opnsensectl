@@ -1,6 +1,7 @@
 [workspace]
 members = [
     "validation/live",
+    "validation/replay",
 ]
 resolver = "3"
 
