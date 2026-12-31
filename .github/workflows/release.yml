@@ -3,12 +3,10 @@ name: Release
 on:
   push:
     branches: [main]
-    tags: ['rust-preview-*']
   workflow_dispatch:
 
 jobs:
   release:
-    if: ${{ !github.event.deleted && !startsWith(github.ref, 'refs/tags/rust-preview-') }}
     uses: agoodkind/go-makefile/.github/workflows/_release.yml@main
     permissions:
       contents: write
@@ -16,79 +14,6 @@ jobs:
       attestations: write
     with:
       platforms: linux/amd64 freebsd/amd64
-      # Pure Go on both platforms: the runner has no freebsd cgo toolchain.
       cgo: false
-      # One binary name, verified after publish for every platform, so a
-      # release that dropped an archive fails the run instead of shipping a
-      # partial set.
       binary: opnsensectl
     secrets: inherit
-
-  package:
-    if: ${{ !github.event.deleted && startsWith(github.ref, 'refs/tags/rust-preview-') }}
-    permissions:
-      contents: read
-    uses: ./.github/workflows/package.yml
-
-  preview:
-    needs: package
-    runs-on: ubuntu-latest
-    permissions:
-      contents: write
-      id-token: write
-      attestations: write
-    concurrency:
-      group: release-${{ github.ref }}
-      cancel-in-progress: false
-    env:
-      GH_TOKEN: ${{ github.token }}
-      GH_REPO: ${{ github.repository }}
-      LINUX_ARCHIVE: opnsensectl_linux_amd64.tar.gz
-      FREEBSD_ARCHIVE: opnsensectl_freebsd_amd64.tar.gz
-    steps:
-      - uses: actions/download-artifact@v8
-        with:
-          name: opnsensectl-rust-release
-      - run: mv opnsensectl-linux-amd64.tar.gz "$LINUX_ARCHIVE"
-      - run: mv opnsensectl-freebsd-amd64.tar.gz "$FREEBSD_ARCHIVE"
-      - name: Record the SHA-256 digest of each release archive
-        run: sha256sum "$FREEBSD_ARCHIVE" "$LINUX_ARCHIVE" > checksums.txt
-      - name: Attest both archives and their checksums
-        id: provenance
-        uses: actions/attest@v4
-        with:
-          subject-path: |
-            ${{ env.FREEBSD_ARCHIVE }}
-            ${{ env.LINUX_ARCHIVE }}
-            checksums.txt
-      - run: cp "${{ steps.provenance.outputs.bundle-path }}" "$FREEBSD_ARCHIVE.sigstore.json"
-      - run: cp "${{ steps.provenance.outputs.bundle-path }}" "$LINUX_ARCHIVE.sigstore.json"
-      - name: Read the current commit for the preview tag
-        run: gh api "repos/$GITHUB_REPOSITORY/commits/$GITHUB_REF" --jq .sha > tag-commit
-      - name: Reject a tag that changed during the build
-        run: grep -Fx "$GITHUB_SHA" tag-commit
-      - name: Publish a Rust prerelease
-        run: >-
-          gh release create "$GITHUB_REF_NAME" --verify-tag --prerelease --latest=false
-          --title "opnsensectl $GITHUB_REF_NAME" --generate-notes
-          "$FREEBSD_ARCHIVE" "$FREEBSD_ARCHIVE.sigstore.json"
-          "$LINUX_ARCHIVE" "$LINUX_ARCHIVE.sigstore.json" checksums.txt
-      - name: Download the published files
-        run: gh release download "$GITHUB_REF_NAME" --dir published
-      - name: Compare the published checksums to the build
-        run: cmp checksums.txt published/checksums.txt
-      - name: Check both published archives
-        working-directory: published
-        run: sha256sum --strict --check checksums.txt
-      - name: Verify the FreeBSD archive and its published bundle
-        working-directory: published
-        run: >-
-          gh attestation verify "$FREEBSD_ARCHIVE" --repo "$GITHUB_REPOSITORY"
-          --bundle "$FREEBSD_ARCHIVE.sigstore.json" --source-digest "$GITHUB_SHA"
-          --source-ref "$GITHUB_REF" --signer-workflow "$GITHUB_REPOSITORY/.github/workflows/release.yml"
-      - name: Verify the Linux archive and its published bundle
-        working-directory: published
-        run: >-
-          gh attestation verify "$LINUX_ARCHIVE" --repo "$GITHUB_REPOSITORY"
-          --bundle "$LINUX_ARCHIVE.sigstore.json" --source-digest "$GITHUB_SHA"
-          --source-ref "$GITHUB_REF" --signer-workflow "$GITHUB_REPOSITORY/.github/workflows/release.yml"
