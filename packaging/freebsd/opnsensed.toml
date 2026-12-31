@@ -1,0 +1,13 @@
+socket = "/var/run/opnsensed.sock"
+control = "/var/run/opnsensed.lock"
+executable = "/usr/local/sbin/opnsensed"
+releases_dir = "/var/db/opnsensed/releases"
+state_dir = "/var/db/opnsensed/state"
+transfer_dir = "/var/db/opnsensed/transfers"
+configuration = "/conf/config.xml"
+backup_dir = "/conf/backup"
+read_roots = ["/etc", "/var/log", "/var/run"]
+write_roots = ["/conf", "/usr/local/sbin", "/tmp"]
+transfer_timeout_ms = 30000
+verification_timeout_ms = 60000
+shutdown_timeout_ms = 5000

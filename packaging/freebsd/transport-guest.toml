@@ -1,0 +1,6 @@
+device = "/dev/vtcon/io.goodkind.mwan-opnsense.0"
+lock_file = "/var/run/transport_guest.lock"
+
+[[services]]
+id = "opnsense"
+socket = "/var/run/opnsensed.sock"

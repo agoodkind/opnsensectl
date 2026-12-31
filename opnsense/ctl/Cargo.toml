@@ -1,0 +1,30 @@
+[package]
+name = "opnsensectl"
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+anyhow.workspace = true
+clap = { workspace = true, features = ["env"] }
+getrandom = { workspace = true, features = ["std"] }
+opnsense-core.workspace = true
+opnsense-package = { path = "../../packaging" }
+opnsense-proto.workspace = true
+opnsense-upgrade = { path = "../upgrade" }
+serde.workspace = true
+serde_json = "1"
+sha2 = "0.10"
+tokio = { workspace = true, features = ["fs", "process"] }
+tokio-stream.workspace = true
+toml.workspace = true
+
+[dev-dependencies]
+opnsensed = { path = "../daemon" }
+tempfile = "3"
+tokio-util.workspace = true
+transport-local.workspace = true

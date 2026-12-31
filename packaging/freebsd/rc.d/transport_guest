@@ -1,0 +1,17 @@
+#!/usr/bin/env sh
+# PROVIDE: transport_guest
+# REQUIRE: LOGIN
+# KEYWORD: shutdown
+
+. /etc/rc.subr
+
+name="transport_guest"
+rcvar="${name}_enable"
+load_rc_config "$name"
+export PATH="/sbin:/bin:/usr/sbin:/usr/bin:/usr/local/sbin:/usr/local/bin"
+pidfile="/var/run/${name}.pid"
+required_files="/usr/local/etc/transport-guest.toml"
+command="/usr/sbin/daemon"
+command_args="-c -f -r -R 1 -S -T ${name} -P ${pidfile} -p /var/run/${name}.service.pid /usr/local/sbin/transport-guest --config ${required_files}"
+
+run_rc_command "$1"
