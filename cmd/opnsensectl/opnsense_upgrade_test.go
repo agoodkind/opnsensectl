@@ -1,7 +1,9 @@
 package main
 
 import (
+	"bytes"
 	"encoding/json"
+	"errors"
 	"io"
 	"os"
 	"path/filepath"
@@ -35,29 +37,32 @@ type resetCommandFixture struct {
 	qmRecord string
 }
 
-// newResetCommandFixture writes a config naming a temporary state directory,
-// records a committed cycle in that directory, and puts a qm stub that lists
-// snapshots on PATH alone, so the handler touches nothing on the host.
-func newResetCommandFixture(t *testing.T, snapshots []string) resetCommandFixture {
+// newResetCommandFixture isolates the upgrade state and records Proxmox commands.
+func newResetCommandFixture(
+	t *testing.T,
+	phase upgrade.Phase,
+	confirm bool,
+	snapshots []string,
+) resetCommandFixture {
 	t.Helper()
 	stateDir := t.TempDir()
 	writeTempTOML(
 		t,
 		"[opnsense.upgrade]\nvmid = "+strconv.Itoa(resetTestVMID)+
-			"\nstate_dir = \""+stateDir+"\"\n",
+			"\nstate_dir = \""+stateDir+"\"\nreset_confirm = "+strconv.FormatBool(confirm)+"\n",
 	)
 
 	vmid := strconv.Itoa(resetTestVMID)
-	committed := upgrade.State{
+	state := upgrade.State{
 		VMID:         vmid,
-		DeployID:     "deploy-committed",
+		DeployID:     "deploy-test",
 		Target:       "26.7",
 		Snapshot:     resetTestBaseline,
-		Phase:        upgrade.PhaseCommitted,
+		Phase:        phase,
 		UpdatedAt:    time.Unix(1_757_500_000, 0),
 		FailingCheck: nil,
 	}
-	body, err := json.Marshal(committed)
+	body, err := json.Marshal(state)
 	if err != nil {
 		t.Fatalf("marshal state: %v", err)
 	}
@@ -120,7 +125,7 @@ func runResetCapturingStdout(t *testing.T) (int, string) {
 // whose commit deleted its baseline. Reset reports nothing to do, exits 0,
 // and leaves the committed state file for the next prepare.
 func TestUpgradeResetOnCleanCommittedCycleExitsZero(t *testing.T) {
-	fixture := newResetCommandFixture(t, nil)
+	fixture := newResetCommandFixture(t, upgrade.PhaseCommitted, false, nil)
 
 	exitCode, output := runResetCapturingStdout(t)
 
@@ -153,7 +158,7 @@ func TestUpgradeResetOnCleanCommittedCycleExitsZero(t *testing.T) {
 // that kept its baseline. Reset still plans that deletion, so without
 // reset_confirm it prints the plan and exits 2.
 func TestUpgradeResetOnCommittedCycleWithKeptBaselineNeedsConfirm(t *testing.T) {
-	newResetCommandFixture(t, []string{resetTestBaseline})
+	newResetCommandFixture(t, upgrade.PhaseCommitted, false, []string{resetTestBaseline})
 
 	exitCode, output := runResetCapturingStdout(t)
 
@@ -169,5 +174,44 @@ func TestUpgradeResetOnCommittedCycleWithKeptBaselineNeedsConfirm(t *testing.T) 
 		if !strings.Contains(output, want) {
 			t.Errorf("stdout does not contain %q:\n%s", want, output)
 		}
+	}
+}
+
+func TestUpgradeResetRefusesValidatedUpgrade(t *testing.T) {
+	for _, confirm := range []bool{false, true} {
+		t.Run(
+			"confirm="+strconv.FormatBool(confirm),
+			func(t *testing.T) {
+				fixture := newResetCommandFixture(
+					t,
+					upgrade.PhaseValidatedPass,
+					confirm,
+					[]string{resetTestBaseline, "pre-upgrade-26x-1757500001"},
+				)
+				path := filepath.Join(fixture.stateDir, strconv.Itoa(resetTestVMID), "state.json")
+				before, err := os.ReadFile(path)
+				if err != nil {
+					t.Fatal(err)
+				}
+
+				code, output := runResetCapturingStdout(t)
+				if code != 1 || output != "" {
+					t.Errorf("expected refusal, got exit %d and %q", code, output)
+				}
+
+				if record, err := os.ReadFile(fixture.qmRecord); !errors.Is(err, os.ErrNotExist) {
+					t.Errorf("unexpected Proxmox calls %q, read error %v", record, err)
+				}
+
+				after, err := os.ReadFile(path)
+				if err != nil {
+					t.Fatal(err)
+				}
+
+				if !bytes.Equal(before, after) {
+					t.Error("reset changed the validated upgrade record")
+				}
+			},
+		)
 	}
 }
