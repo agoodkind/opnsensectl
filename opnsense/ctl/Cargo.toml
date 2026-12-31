@@ -27,6 +27,7 @@ toml.workspace = true
 opnsensed = { path = "../daemon" }
 tempfile = "3"
 tokio-util.workspace = true
+tonic.workspace = true
 transport-core.workspace = true
 transport-local.workspace = true
 transport-serial.workspace = true
