@@ -1,0 +1,25 @@
+[package]
+name = "transport-drain"
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+anyhow = "1"
+rustix = { version = "1", features = ["net"] }
+serde.workspace = true
+tokio.workspace = true
+toml = "0.9"
+transport-local = { path = "../local" }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+libc = "0.2"
+listenfd = "1"
+
+[dev-dependencies]
+tempfile = "3"
+tokio = { workspace = true, features = ["test-util"] }

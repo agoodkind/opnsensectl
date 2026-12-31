@@ -1,0 +1,28 @@
+[Unit]
+Description=Maintain the virtual serial connection for VM %i
+After=qemu-server.service
+StartLimitIntervalSec=10s
+StartLimitBurst=15
+
+[Service]
+Type=notify
+ExecStart=/usr/local/bin/transport-drain --config /etc/transport/%i/drain.toml
+RuntimeDirectory=transport-drain-%i
+RuntimeDirectoryMode=0700
+RuntimeDirectoryPreserve=restart
+UMask=0077
+Restart=always
+RestartSec=0
+FileDescriptorStoreMax=4
+FileDescriptorStorePreserve=yes
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+ProtectKernelModules=yes
+ProtectKernelTunables=yes
+ProtectControlGroups=yes
+RestrictAddressFamilies=AF_UNIX
+PrivateTmp=yes
+
+[Install]
+WantedBy=multi-user.target
