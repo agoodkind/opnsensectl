@@ -1,0 +1,21 @@
+[package]
+name = "transport-serial"
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+async-io = "2.7"
+getrandom.workspace = true
+rustix.workspace = true
+tokio.workspace = true
+tokio-util.workspace = true
+transport-core.workspace = true
+yamux.workspace = true
+
+[dev-dependencies]
+tokio = { workspace = true, features = ["test-util"] }
