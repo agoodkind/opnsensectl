@@ -27,6 +27,8 @@ jobs:
         with:
           persist-credentials: false
       - run: cargo format --check
+      - run: sudo apt-get update
+      - run: sudo apt-get install --yes protobuf-compiler
       - run: cargo lint
       - run: cargo clippy --locked --workspace --all-targets --no-default-features --target x86_64-unknown-linux-musl -- -D warnings
       - run: cargo clippy --locked --workspace --all-targets --target x86_64-unknown-freebsd -- -D warnings

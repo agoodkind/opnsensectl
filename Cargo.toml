@@ -1,5 +1,6 @@
 [workspace]
 members = [
+    "opnsense/*",
     "transport/*",
     "validation/live",
     "validation/replay",
@@ -68,3 +69,5 @@ clap = { version = "4", features = ["derive"] }
 toml = "0.9"
 transport-local = { path = "transport/local" }
 transport-serial = { path = "transport/serial" }
+tonic = { version = "0.14", features = ["transport"] }
+tokio-stream = { version = "0.1", features = ["net"] }
