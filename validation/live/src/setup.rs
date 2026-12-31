@@ -103,7 +103,7 @@ pub(crate) struct Lab {
 }
 
 impl Lab {
-    pub fn open(expected: Storage) -> Result<Self> {
+    pub(crate) fn lock_vm(expected: Storage) -> Result<File> {
         ensure!(
             host(&["hostname", "-s"])?.trim() == "oss162-pve"
                 && host(&["systemd-detect-virt"])?.trim() == "kvm"
@@ -135,6 +135,11 @@ impl Lab {
             storage == expected,
             "Experiment requires {expected:?} drainer storage. Current setting: {storage:?}"
         );
+        Ok(lock)
+    }
+
+    pub fn open(storage: Storage) -> Result<Self> {
+        let lock = Self::lock_vm(storage)?;
         let hostname = guest(&["/bin/hostname"])?.trim().to_owned();
         ensure!(
             decode_reply(host(AGENT)?.as_bytes())?

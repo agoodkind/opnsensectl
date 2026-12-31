@@ -92,6 +92,12 @@ pub fn conduct(station: &mut impl Station, work: Workload, action: Action) -> Re
             break;
         }
     }
+    probe_recovery(|kind| station.probe(kind)).map(Outcome::Measured)
+}
+
+pub(crate) fn probe_recovery(
+    mut probe: impl FnMut(Probe) -> Result<(Duration, bool)>,
+) -> Result<Recovery> {
     let mut replies = Recovery::default();
     loop {
         let kind = if replies.consecutive == PROBES {
@@ -99,7 +105,7 @@ pub fn conduct(station: &mut impl Station, work: Workload, action: Action) -> Re
         } else {
             Probe::Hostname
         };
-        let (elapsed, success) = station.probe(kind)?;
+        let (elapsed, success) = probe(kind)?;
         let time = elapsed.as_secs_f64();
         if time >= WINDOW {
             break;
@@ -109,7 +115,7 @@ pub fn conduct(station: &mut impl Station, work: Workload, action: Action) -> Re
             break;
         }
     }
-    Ok(Outcome::Measured(replies))
+    Ok(replies)
 }
 
 #[cfg(test)]

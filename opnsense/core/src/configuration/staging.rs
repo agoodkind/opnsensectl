@@ -40,6 +40,75 @@ impl WriteRecord {
 }
 
 impl ConfigStore {
+    #[cfg(feature = "vm-validation")]
+    pub(super) fn observe_cancellation(
+        &self,
+        operation: &str,
+        pending: &Pending,
+        cancelled: &impl Fn() -> bool,
+    ) -> Result<()> {
+        use std::io::Read;
+        use std::time::Duration;
+        use std::time::Instant;
+
+        let root = Path::new("/tmp/oss162-validation/xml");
+        if self.path != root.join("config.xml") || self.backup_dir != root.join("backup") {
+            return Ok(());
+        }
+        let arm = Location::at(&root.join("arm"))?;
+        if !arm.exists()? {
+            return Ok(());
+        }
+        let mut marker = arm.open(OFlags::RDONLY)?;
+        ensure!(
+            marker.metadata()?.len() <= 32,
+            "Invalid XML experiment marker"
+        );
+        let mut requested = String::new();
+        marker.read_to_string(&mut requested)?;
+        ensure!(
+            requested.trim() == operation,
+            "The XML experiment expected a different operation"
+        );
+        pending.file.sync_all()?;
+        pending.location.check_identity(&pending.file)?;
+        let bytes = pending.file.metadata()?.len();
+        ensure!(
+            bytes == super::CHUNK_SIZE as u64,
+            "Expected a complete first XML chunk"
+        );
+        let directory = if operation == "backup" {
+            &self.backup_dir
+        } else {
+            root
+        };
+        let evidence = serde_json::to_vec(&serde_json::json!({
+            "operation": operation,
+            "path": directory.join(&pending.location.name),
+            "bytes": bytes,
+        }))?;
+        let ready = root.join("ready.json");
+        let observed = root.join("cancelled.json");
+        ensure!(
+            !ready.try_exists()? && !observed.try_exists()?,
+            "Remove previous XML experiment results"
+        );
+        crate::transfer::atomic_write(&ready, &evidence, 0o600)?;
+        // Configuration RPCs run this writer on a blocking thread. Only the caller can cancel.
+        let started = Instant::now();
+        loop {
+            if let Err(error) = super::check_cancelled(cancelled) {
+                crate::transfer::atomic_write(&observed, &evidence, 0o600)?;
+                return Err(error.into());
+            }
+            ensure!(
+                started.elapsed() < Duration::from_secs(30),
+                "Timed out waiting for XML RPC cancellation"
+            );
+            std::thread::park_timeout(Duration::from_millis(10));
+        }
+    }
+
     fn writer_prefix(&self) -> String {
         let key = Sha256::digest(self.path.as_os_str().as_encoded_bytes());
         format!("{XML_PREFIX}{key:x}")

@@ -804,6 +804,7 @@ name = "opnsense-proto"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "h2",
  "prost",
  "tempfile",
  "tokio",
@@ -848,6 +849,7 @@ dependencies = [
  "tokio-stream",
  "tokio-util",
  "toml",
+ "tonic",
  "transport-core",
  "transport-local",
  "transport-serial",
@@ -1233,6 +1235,7 @@ dependencies = [
  "tonic",
  "transport-core",
  "transport-local",
+ "transport-serial",
 ]
 
 [[package]]

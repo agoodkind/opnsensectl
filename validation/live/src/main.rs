@@ -26,6 +26,13 @@ fn main() -> Result<ExitCode> {
         [cmd, dir] if cmd == "journal" => {
             print!("{}", serial_trials::report::journal(Path::new(dir))?)
         }
+        #[cfg(feature = "rust-services")]
+        [cmd, dir] if cmd == "outage" => serial_trials::outage::run(Path::new(dir))?,
+        [cmd] if cmd == "agent-status" => {
+            if !serial_trials::runner::agent_status()? {
+                return Ok(ExitCode::FAILURE);
+            }
+        }
         [cmd, dirs @ ..] if cmd == "summary" => {
             let report = summarize(&dirs.iter().map(PathBuf::from).collect::<Vec<_>>())?;
             println!("{}", serde_json::to_string(&report)?);
@@ -42,6 +49,10 @@ fn main() -> Result<ExitCode> {
         }
         #[cfg(feature = "management-cases")]
         [cmd, dir] if cmd == "transfer-cases" => serial_trials::transfers::run(Path::new(dir))?,
+        #[cfg(feature = "management-cases")]
+        [cmd, dir, case] if cmd == "verify" => {
+            serial_trials::transfers::verify(Path::new(dir), case)?
+        }
         #[cfg(feature = "management-cases")]
         [cmd, dir, case] if cmd == "stalls" => {
             serial_trials::stalls::run(Path::new(dir), case, None)?
@@ -69,12 +80,22 @@ fn main() -> Result<ExitCode> {
         [cmd, dir, original] if cmd == "configuration" => {
             serial_trials::cases::configuration(Path::new(dir), Path::new(original))?
         }
+        #[cfg(feature = "management-cases")]
+        [cmd, dir] if cmd == "xml-cancel" => serial_trials::xml_cancel::run(Path::new(dir))?,
+        #[cfg(feature = "management-cases")]
+        [cmd, dir, point] if cmd == "deploy-evidence" => {
+            serial_trials::deploy_evidence::run(Path::new(dir), point)?
+        }
+        #[cfg(feature = "management-cases")]
+        [cmd, dir, case] if cmd == "serial-evidence" => {
+            serial_trials::serial_evidence::run(Path::new(dir), case)?
+        }
         [cmd, dir] if cmd == "control" => serial_trials::runner::control(Path::new(dir))?,
         [cmd, dir, first, last] if cmd == "run" => {
             serial_trials::runner::run(Path::new(dir), first.parse()?, last.parse()?)?
         }
         _ => bail!(
-            "Use serial-trials create MEDIA PUBLIC_KEY SIGNATURE, prepare GUEST_BINARY [BASELINE_INPUTS], run DIR FIRST LAST, control DIR, cycle DIR COUNT, cancel-command DIR HELPER, transfer-cases DIR, upload-lifecycle DIR CASE, concurrent DIR CASE, interrupt DIR CASE, stalls DIR CASE [EXECUTABLE], boundaries DIR, configuration DIR ORIGINAL, journal TRIAL_DIR or summary DIR ..."
+            "Use serial-trials create MEDIA PUBLIC_KEY SIGNATURE, prepare GUEST_BINARY [BASELINE_INPUTS], agent-status, outage DIR, run DIR FIRST LAST, control DIR, xml-cancel DIR, serial-evidence DIR CASE, deploy-evidence DIR BOUNDARY, verify DIR CASE, cycle DIR COUNT, cancel-command DIR HELPER, transfer-cases DIR, upload-lifecycle DIR CASE, concurrent DIR CASE, interrupt DIR CASE, stalls DIR CASE [EXECUTABLE], boundaries DIR, configuration DIR ORIGINAL, journal TRIAL_DIR or summary DIR ..."
         ),
     }
     Ok(ExitCode::SUCCESS)

@@ -92,6 +92,43 @@ async fn reconnect_during_identification_without_replaying_a_command() -> Result
 }
 
 #[tokio::test(start_paused = true)]
+async fn retry_when_the_peer_closes_during_the_identity_response_body() -> Result<()> {
+    let directory = tempdir()?;
+    let path = directory.path().join("daemon");
+    let listener = UnixListener::bind(&path)?;
+    let task = tokio::spawn(async move {
+        {
+            let (socket, _) = listener.accept().await?;
+            let mut peer = h2::server::handshake(socket).await?;
+            let (request, mut reply) =
+                peer.accept().await.context("Missing identity request")??;
+            assert!(request.uri().path().ends_with("/Identify"));
+            let headers = tonic::codegen::http::Response::builder()
+                .header("content-type", "application/grpc")
+                .body(())?;
+            let _body = reply.send_response(headers, false)?;
+            // Drive HTTP/2 until the client consumes the headers, then disconnect before the body.
+            let mut probe = peer.ping_pong().context("Missing ping handle")?;
+            tokio::select! {
+                result = probe.ping(h2::Ping::opaque()) => { result?; }
+                result = std::future::poll_fn(|cx| peer.poll_closed(cx)) => {
+                    anyhow::bail!("The connection closed before the probe. {result:?}")
+                }
+            }
+        }
+        Server::builder()
+            .add_service(IdentityServiceServer::new(Peer(PROTOCOL_MAJOR)))
+            .serve_with_incoming(UnixListenerStream::new(listener))
+            .await?;
+        Ok::<_, anyhow::Error>(())
+    });
+    let result = Client::connect(&path, Duration::from_secs(5)).await;
+    task.abort();
+    assert_eq!(result?.identity().process_id, 42);
+    Ok(())
+}
+
+#[tokio::test(start_paused = true)]
 async fn cancelling_backoff_does_not_start_another_identification() {
     use std::sync::Arc;
     use std::sync::atomic::AtomicUsize;
@@ -100,11 +137,15 @@ async fn cancelling_backoff_does_not_start_another_identification() {
     let other = calls.clone();
     let (ready, mut started) = tokio::sync::mpsc::channel(1);
     let attempt = tokio::spawn(async move {
-        identify_before::<(), _>(Duration::from_secs(5), || async {
-            other.fetch_add(1, Ordering::Relaxed);
-            ready.send(()).await?;
-            Err(Status::unavailable("restarting").into())
-        })
+        identify_before::<(), _>(
+            Duration::from_secs(5),
+            |_| {},
+            || async {
+                other.fetch_add(1, Ordering::Relaxed);
+                ready.send(()).await?;
+                Err(Status::unavailable("restarting").into())
+            },
+        )
         .await
     });
     started.recv().await.unwrap();
@@ -118,16 +159,21 @@ async fn cancelling_backoff_does_not_start_another_identification() {
 async fn permanent_failure_is_immediate_and_temporary_failure_cannot_extend_the_deadline() {
     for code in [
         Code::FailedPrecondition,
+        Code::Unknown,
         Code::PermissionDenied,
         Code::Cancelled,
         Code::Unavailable,
     ] {
         let start = Instant::now();
         let mut attempts = 0;
-        let result = identify_before::<(), _>(Duration::from_secs(1), || {
-            attempts += 1;
-            std::future::ready(Err(Status::new(code, "failed").into()))
-        })
+        let result = identify_before::<(), _>(
+            Duration::from_secs(1),
+            |_| {},
+            || {
+                attempts += 1;
+                std::future::ready(Err(Status::new(code, "failed").into()))
+            },
+        )
         .await;
         assert!(result.is_err());
         assert!(start.elapsed() <= Duration::from_secs(1));

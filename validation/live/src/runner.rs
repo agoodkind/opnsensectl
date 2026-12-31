@@ -29,6 +29,7 @@ use crate::setup::Lab;
 use crate::trial::Action;
 use crate::trial::Activity;
 use crate::trial::Evidence;
+use crate::trial::GuestAgent;
 use crate::trial::Recovery;
 use crate::trial::Trial;
 use crate::trial::schedule;
@@ -42,15 +43,74 @@ use std::fs;
 use std::fs::File;
 use std::io::Write;
 use std::path::Path;
+use std::process::Output;
 use std::sync::mpsc;
 use std::thread;
 use std::thread::JoinHandle;
 use std::time::Duration;
 use std::time::Instant;
 
+#[derive(Serialize)]
+struct AgentSample {
+    worker_alive: bool,
+    qga_status: GuestAgent,
+    reply: Result<u32, String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    ping_error: Option<String>,
+}
+
+fn agent_sample(run: impl Fn(u32, &[&str]) -> Result<Output>) -> Result<AgentSample> {
+    let out = run(7, AGENT)?;
+    let worker = (|| -> Result<u32> {
+        ensure!(
+            out.status.success(),
+            "Worker query returned {}: {}",
+            out.status,
+            String::from_utf8_lossy(&out.stderr).trim()
+        );
+        let pid = decode_reply(&out.stdout)?.trim().parse::<u32>()?;
+        ensure!(pid > 0, "Invalid guest worker PID");
+        Ok(pid)
+    })();
+    let mut sample = AgentSample {
+        worker_alive: worker.is_ok(),
+        qga_status: GuestAgent::Responsive,
+        reply: worker.map_err(|error| format!("{error:#}")),
+        ping_error: None,
+    };
+    if sample.worker_alive {
+        return Ok(sample);
+    }
+
+    // A missing PID file can make the worker lookup fail on a responsive router.
+    let ping = run(7, &["qm", "agent", "162", "ping"])?;
+    if !ping.status.success() {
+        let diagnostic = String::from_utf8_lossy(&ping.stderr);
+        let diagnostic = diagnostic.trim();
+        sample.ping_error = Some(format!("{}: {diagnostic}", ping.status));
+        sample.qga_status = if !out.status.success()
+            && ping.status.code() == Some(255)
+            && diagnostic == "QEMU guest agent is not running"
+        {
+            GuestAgent::Unavailable
+        } else {
+            GuestAgent::Unknown
+        };
+    }
+    Ok(sample)
+}
+
+/// Report the worker and guest agent independently, even when serial commands fail.
+pub fn agent_status() -> Result<bool> {
+    let _lock = Lab::lock_vm(Storage::Protected)?;
+    let sample = agent_sample(output)?;
+    println!("{}", serde_json::to_string(&sample)?);
+    Ok(sample.worker_alive)
+}
+
 struct Agent {
     stop: mpsc::Sender<()>,
-    task: Option<JoinHandle<Result<(usize, bool)>>>,
+    task: Option<JoinHandle<Result<(usize, AgentSample)>>>,
 }
 
 impl Agent {
@@ -60,27 +120,14 @@ impl Agent {
         let task = thread::spawn(move || {
             let mut samples = 0;
             loop {
-                let out = output(7, AGENT)?;
-                let pid = if out.status.success() {
-                    decode_reply(&out.stdout).and_then(|s| Ok(s.trim().parse::<u32>()?))
-                } else {
-                    Err(anyhow::anyhow!(
-                        "Guest agent returned {}: {}",
-                        out.status,
-                        String::from_utf8_lossy(&out.stderr)
-                    ))
-                };
-                let alive = matches!(pid,Ok(n) if n>0);
+                let sample = agent_sample(output)?;
                 samples += 1;
-                writeln!(
-                    log,
-                    "{}",
-                    json!({"at":start.elapsed().as_secs_f64(),"worker_alive":alive,
-                    "reply":pid.map_err(|e|e.to_string())})
-                )?;
+                let mut row = serde_json::to_value(&sample)?;
+                row["at"] = start.elapsed().as_secs_f64().into();
+                writeln!(log, "{row}")?;
                 match rx.try_recv() {
                     Err(mpsc::TryRecvError::Empty) => continue,
-                    _ => return Ok((samples, alive)),
+                    _ => return Ok((samples, sample)),
                 }
             }
         });
@@ -90,7 +137,7 @@ impl Agent {
         })
     }
 
-    fn finish(&mut self) -> Result<(usize, bool)> {
+    fn finish(&mut self) -> Result<(usize, AgentSample)> {
         let task = self.task.take().context("Agent observer already stopped")?;
         // Join reports a guest agent error even if the observer already stopped.
         let _ = self.stop.send(());
@@ -228,7 +275,7 @@ impl<'a> Live<'a> {
 
     fn finish(mut self, replies: Recovery) -> Result<()> {
         let start = self.interrupted.context("Missing interruption time")?;
-        let (agent_samples, alive) = self
+        let (agent_samples, last_agent) = self
             .observer
             .as_mut()
             .context("Missing worker observer")?
@@ -260,7 +307,8 @@ impl<'a> Live<'a> {
             inflight: u8::from(interrupted),
             elapsed,
             handoff: u8::from(handoff),
-            agent_alive: u8::from(alive),
+            agent_alive: u8::from(last_agent.worker_alive),
+            qga_status: Some(last_agent.qga_status),
             agent_samples,
             samples: counts.samples,
             hits: counts.hits,
@@ -360,6 +408,10 @@ fn download_bytes(dir: &Path) -> Result<u64> {
     Ok(bytes.unwrap_or_default())
 }
 
+pub(crate) fn upload_progress(reply: &[u8]) -> Result<Upload> {
+    Ok(serde_json::from_str(&decode_reply(reply)?)?)
+}
+
 impl Station for Live<'_> {
     fn progress(&mut self) -> Result<Progress> {
         self.monitor.check()?;
@@ -378,8 +430,12 @@ impl Station for Live<'_> {
                 Err(e) => return Err(e.into()),
             },
             Activity::Push => {
-                let response = guest(&[HELPER, "progress", &self.trigger.upload_key.to_string()])?;
-                serde_json::from_str::<Upload>(&response)?.bytes
+                let response = crate::process::guest_reply(&[
+                    HELPER,
+                    "progress",
+                    &self.trigger.upload_key.to_string(),
+                ])?;
+                upload_progress(response.as_bytes())?.bytes
             }
             #[cfg(feature = "rust-services")]
             Activity::Config | Activity::Output => self
@@ -555,6 +611,82 @@ fn execute(dir: &Path, plan: &[Trial], storage: Storage) -> Result<()> {
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod agent_tests {
+    use super::*;
+    use std::os::unix::process::ExitStatusExt;
+    use std::process::ExitStatus;
+
+    fn reply(code: i32, stdout: &[u8], stderr: &[u8]) -> Output {
+        Output {
+            status: ExitStatus::from_raw(code << 8),
+            stdout: stdout.to_vec(),
+            stderr: stderr.to_vec(),
+        }
+    }
+
+    #[test]
+    fn a_running_worker_already_proves_agent_availability() -> Result<()> {
+        let sample = agent_sample(|_, command| {
+            assert_eq!(command, AGENT);
+            Ok(reply(
+                0,
+                br#"{"exited":1,"exitcode":0,"out-data":"125"}"#,
+                b"",
+            ))
+        })?;
+        assert!(sample.worker_alive);
+        assert_eq!(sample.qga_status, GuestAgent::Responsive);
+        assert_eq!(sample.reply.unwrap(), 125);
+        Ok(())
+    }
+
+    #[test]
+    fn check_the_agent_after_a_failed_worker_lookup() -> Result<()> {
+        let absent = b"QEMU guest agent is not running\n";
+        let failed = br#"{"exited":1,"exitcode":1}"#;
+        for (worker, ping, expected) in [
+            (
+                reply(0, failed, b""),
+                reply(0, b"", b""),
+                GuestAgent::Responsive,
+            ),
+            (
+                reply(0, failed, b""),
+                reply(255, b"", absent),
+                GuestAgent::Unknown,
+            ),
+            (
+                reply(255, b"", absent),
+                reply(255, b"", absent),
+                GuestAgent::Unavailable,
+            ),
+            (
+                reply(255, b"", absent),
+                reply(124, b"", b""),
+                GuestAgent::Unknown,
+            ),
+            (
+                reply(255, b"", absent),
+                reply(255, b"", b"permission denied"),
+                GuestAgent::Unknown,
+            ),
+        ] {
+            let sample = agent_sample(|_, command| {
+                if command == AGENT {
+                    return Ok(worker.clone());
+                }
+                assert_eq!(command, ["qm", "agent", "162", "ping"]);
+                Ok(ping.clone())
+            })?;
+            assert!(!sample.worker_alive);
+            assert!(sample.reply.is_err());
+            assert_eq!(sample.qga_status, expected);
+        }
+        Ok(())
+    }
 }
 
 #[cfg(test)]

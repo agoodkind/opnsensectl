@@ -42,7 +42,13 @@ fn disconnected(error: &anyhow::Error) -> bool {
                         .source()
                         .is_some_and(<dyn Error>::is::<tonic::transport::Error>));
         }
-        cause.downcast_ref::<io::Error>().is_some_and(|io| {
+        // h2 stores body read errors internally without exposing them through Error::source.
+        let transport = cause.downcast_ref::<io::Error>().or_else(|| {
+            cause
+                .downcast_ref::<h2::Error>()
+                .and_then(h2::Error::get_io)
+        });
+        transport.is_some_and(|io| {
             matches!(
                 io.kind(),
                 io::ErrorKind::BrokenPipe
@@ -57,6 +63,7 @@ fn disconnected(error: &anyhow::Error) -> bool {
 
 async fn identify_before<T, F: Future<Output = Result<T>>>(
     deadline: Duration,
+    mut on_retry: impl FnMut(Duration),
     mut identify: impl FnMut() -> F,
 ) -> Result<T> {
     let end = Instant::now()
@@ -74,7 +81,9 @@ async fn identify_before<T, F: Future<Output = Result<T>>>(
                         error.context("Cannot identify opnsensed before the connection deadline")
                     );
                 }
-                sleep(delay).await;
+                let wait = sleep(delay);
+                on_retry(delay);
+                wait.await;
                 delay = (delay * 2).min(Duration::from_millis(250));
             }
             outcome => return outcome,
@@ -85,6 +94,15 @@ async fn identify_before<T, F: Future<Output = Result<T>>>(
 impl Client {
     /// Check protocol compatibility on a new connection. Release versions may differ.
     pub async fn connect(socket: &Path, deadline: Duration) -> Result<Self> {
+        Self::connect_with_retry_observer(socket, deadline, |_| {}).await
+    }
+
+    /// Report the delay when a transient identity failure schedules a retry.
+    pub async fn connect_with_retry_observer(
+        socket: &Path,
+        deadline: Duration,
+        on_retry: impl FnMut(Duration),
+    ) -> Result<Self> {
         ensure!(
             socket.is_absolute() && socket.file_name().is_some(),
             "Set an absolute management socket path"
@@ -95,7 +113,7 @@ impl Client {
             .context("Use a UTF-8 management socket path")?;
         let endpoint = Endpoint::from_shared(format!("unix://{path}"))?.connect_timeout(deadline);
         // Only retry the read-only identity call. A router operation may already have taken effect.
-        identify_before(deadline, || async {
+        identify_before(deadline, on_retry, || async {
             let channel = endpoint
                 .connect()
                 .await

@@ -12,6 +12,17 @@ export PATH="/sbin:/bin:/usr/sbin:/usr/bin:/usr/local/sbin:/usr/local/bin"
 pidfile="/var/run/${name}.pid"
 required_files="/usr/local/etc/opnsensed.toml"
 command="/usr/sbin/daemon"
-command_args="-c -f -S -T ${name} -P ${pidfile} -p /var/run/${name}.service.pid /usr/local/sbin/opnsensed --config ${required_files} supervise"
+worker="/usr/local/sbin/opnsensed"
+command_args="-c -f -S -T ${name} -P ${pidfile} -p /var/run/${name}.service.pid ${worker} --config ${required_files} supervise"
+status_precmd="opnsensed_check_supervisor"
+stop_precmd="opnsensed_check_supervisor"
+
+opnsensed_check_supervisor()
+{
+    if [ -n "$rc_pid" ] && ! pgrep -P "$rc_pid" -x "${worker##*/}" >/dev/null; then
+        # The installer treats status 1 as an inactive service.
+        err 2 "Process $rc_pid does not supervise $worker."
+    fi
+}
 
 run_rc_command "$1"

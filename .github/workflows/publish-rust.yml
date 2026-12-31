@@ -1,0 +1,113 @@
+name: Publish Rust archives
+
+on:
+  workflow_call:
+    inputs:
+      tag:
+        required: true
+        type: string
+      prerelease:
+        required: true
+        type: boolean
+
+concurrency:
+  group: publish-rust-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  GH_REPO: ${{ github.repository }}
+  GITHUB_TOKEN: ${{ github.token }}
+  RELEASE_TAG: ${{ inputs.tag }}
+  LINUX_ARCHIVE: opnsensectl_linux_amd64.tar.gz
+  FREEBSD_ARCHIVE: opnsensectl_freebsd_amd64.tar.gz
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      id-token: write
+      attestations: write
+    outputs:
+      linux: ${{ env.LINUX_ARCHIVE }}
+      freebsd: ${{ env.FREEBSD_ARCHIVE }}
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          name: opnsensectl-rust-release
+      - run: mv opnsensectl-linux-amd64.tar.gz "$LINUX_ARCHIVE"
+      - run: mv opnsensectl-freebsd-amd64.tar.gz "$FREEBSD_ARCHIVE"
+      - name: Record the SHA-256 digest of each release archive
+        run: sha256sum "$FREEBSD_ARCHIVE" "$LINUX_ARCHIVE" > checksums.txt
+      - name: Attest both archives and their checksums
+        id: provenance
+        uses: actions/attest@v4
+        with:
+          subject-path: |
+            ${{ env.FREEBSD_ARCHIVE }}
+            ${{ env.LINUX_ARCHIVE }}
+            checksums.txt
+      - run: cp "${{ steps.provenance.outputs.bundle-path }}" "$FREEBSD_ARCHIVE.sigstore.json"
+      - run: cp "${{ steps.provenance.outputs.bundle-path }}" "$LINUX_ARCHIVE.sigstore.json"
+      - name: Read the current commit for the source branch or tag
+        id: source
+        uses: octokit/request-action@b91aabaa861c777dcdb14e2387e30eddf04619ae # v3.0.0
+        with:
+          route: GET /repos/${{ github.repository }}/commits/{ref}
+          ref: ${{ toJSON(github.ref) }}
+          mediaType: '{"format":"sha"}'
+      - name: Reject a source revision that changed during the build
+        env:
+          SOURCE_SHA: ${{ steps.source.outputs.data }}
+        run: test "$SOURCE_SHA" = "$GITHUB_SHA"
+      - name: Publish both Rust archives
+        env:
+          PRERELEASE: ${{ inputs.prerelease }}
+          LATEST: ${{ !inputs.prerelease }}
+        run: >-
+          gh release create "$RELEASE_TAG" --verify-tag --prerelease="$PRERELEASE" --latest="$LATEST"
+          --title "opnsensectl $RELEASE_TAG" --generate-notes
+          "$FREEBSD_ARCHIVE" "$FREEBSD_ARCHIVE.sigstore.json"
+          "$LINUX_ARCHIVE" "$LINUX_ARCHIVE.sigstore.json" checksums.txt
+      - name: Read the published tag's commit
+        id: published
+        uses: octokit/request-action@b91aabaa861c777dcdb14e2387e30eddf04619ae # v3.0.0
+        with:
+          route: GET /repos/${{ github.repository }}/commits/{ref}
+          ref: ${{ toJSON(format('refs/tags/{0}', inputs.tag)) }}
+          mediaType: '{"format":"sha"}'
+      - name: Verify the published tag matches the build
+        env:
+          PUBLISHED_SHA: ${{ steps.published.outputs.data }}
+        run: test "$PUBLISHED_SHA" = "$GITHUB_SHA"
+      - name: Download the published checksums
+        run: gh release download "$RELEASE_TAG" --pattern checksums.txt --dir published
+      - name: Compare the published checksums to the build
+        run: cmp checksums.txt published/checksums.txt
+
+  verify:
+    needs: publish
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      attestations: read
+    strategy:
+      fail-fast: false
+      matrix:
+        archive:
+          - ${{ needs.publish.outputs.freebsd }}
+          - ${{ needs.publish.outputs.linux }}
+    env:
+      ARCHIVE: ${{ matrix.archive }}
+    steps:
+      - name: Download the archives, checksums and platform attestation
+        run: >-
+          gh release download "$RELEASE_TAG" --pattern '*.tar.gz'
+          --pattern checksums.txt --pattern "$ARCHIVE.sigstore.json"
+      - name: Check both published archives
+        run: sha256sum --strict --check checksums.txt
+      - name: Verify the archive and its published bundle
+        run: >-
+          gh attestation verify "$ARCHIVE" --repo "$GITHUB_REPOSITORY"
+          --bundle "$ARCHIVE.sigstore.json" --source-digest "$GITHUB_SHA"
+          --source-ref "$GITHUB_REF" --signer-workflow "$GITHUB_REPOSITORY/.github/workflows/publish-rust.yml"
