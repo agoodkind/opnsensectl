@@ -1,6 +1,7 @@
 //! Configuration operations use blocking filesystem calls. Async callers should
 //! run them with `spawn_blocking`.
 
+mod staging;
 mod transform;
 mod xml;
 
@@ -27,12 +28,13 @@ use chrono::DateTime;
 use chrono::Utc;
 use rustix::fs::Mode;
 use rustix::fs::OFlags;
-use tempfile::NamedTempFile;
 
 pub use transform::transform;
 pub use xml::validate;
 
-use crate::transfer::atomic_write;
+use crate::transfer::CHUNK_SIZE;
+use crate::transfer::Location;
+use crate::transfer::Pending;
 use crate::transfer::new_id;
 
 #[derive(Clone, Debug)]
@@ -79,7 +81,7 @@ pub struct ConfigStore {
     backup_dir: PathBuf,
     now: fn() -> SystemTime,
     write: fn(&mut File, &[u8]) -> io::Result<()>,
-    persist: fn(NamedTempFile, &Path) -> io::Result<()>,
+    persist: fn(Pending, &Location) -> io::Result<()>,
 }
 
 impl ConfigStore {
@@ -98,13 +100,15 @@ impl ConfigStore {
                 "Supply a configuration path without parent references."
             );
         }
-        Ok(Self {
+        let store = Self {
             path: std::path::absolute(path)?,
             backup_dir: std::path::absolute(backup_dir)?,
             now: SystemTime::now,
             write: File::write_all,
-            persist: |file, path| file.persist(path).map(drop).map_err(|error| error.error),
-        })
+            persist: Pending::rename_synced,
+        };
+        store.recover_on_startup()?;
+        Ok(store)
     }
 
     pub fn query(&self, xpath: &str) -> Result<Vec<String>> {
@@ -138,8 +142,13 @@ impl ConfigStore {
     }
 
     pub fn backup(&self, label: &str) -> Result<Backup> {
+        self.backup_while_active(label, || false)
+    }
+
+    pub fn backup_while_active(&self, label: &str, cancelled: impl Fn() -> bool) -> Result<Backup> {
         let _directory = self.lock()?;
-        self.snapshot(&self.read()?.bytes, label)
+        check_cancelled(&cancelled)?;
+        self.snapshot(&self.read()?.bytes, label, cancelled)
     }
 
     pub fn replace(
@@ -166,6 +175,7 @@ impl ConfigStore {
         directory
             .lock()
             .context("Cannot lock the configuration directory.")?;
+        self.recover_write()?;
         Ok(directory)
     }
 
@@ -195,7 +205,7 @@ impl ConfigStore {
         })
     }
 
-    fn snapshot(&self, bytes: &[u8], label: &str) -> Result<Backup> {
+    fn snapshot(&self, bytes: &[u8], label: &str, cancelled: impl Fn() -> bool) -> Result<Backup> {
         fs::create_dir_all(&self.backup_dir).context("Cannot create the backup directory.")?;
         let timestamp = DateTime::<Utc>::from((self.now)());
         let mut stem = timestamp.format("%Y%m%d-%H%M%S").to_string();
@@ -208,7 +218,15 @@ impl ConfigStore {
         }
         let path = self.backup_dir.join(format!("{stem}-{}.xml", new_id()?));
         ensure!(!path.try_exists()?, "The backup path already exists.");
-        atomic_write(&path, bytes, 0o600).context("Cannot save the configuration backup.")?;
+        self.write_xml(&path, |mut pending, target| {
+            for chunk in bytes.chunks(CHUNK_SIZE) {
+                pending.file.write_all(chunk)?;
+                check_cancelled(&cancelled)?;
+            }
+            pending.publish(target, 0o600)?;
+            Ok(())
+        })
+        .context("Cannot save the configuration backup.")?;
         Ok(Backup {
             path,
             size: bytes.len() as u64,
@@ -225,40 +243,45 @@ impl ConfigStore {
     ) -> Result<Backup> {
         validate(bytes)?;
         check_cancelled(&cancelled)?;
-        let backup = self.snapshot(&current.bytes, label)?;
+        // An edit must finish its recovery copy even if the client disconnects.
+        let backup = self.snapshot(&current.bytes, label, || false)?;
         check_cancelled(&cancelled)?;
 
-        let mut pending = NamedTempFile::new_in(self.parent()?)?;
-        (self.write)(pending.as_file_mut(), bytes).context("Cannot write the configuration.")?;
-        let metadata = pending.as_file().metadata()?;
-        if metadata.uid() != current.owner || metadata.gid() != current.group {
-            rustix::fs::fchown(
-                pending.as_file(),
-                Some(rustix::process::Uid::from_raw(current.owner)),
-                Some(rustix::process::Gid::from_raw(current.group)),
-            )
-            .context("Preserve the configuration owner and group")?;
-        }
-        pending
-            .as_file()
-            .set_permissions(Permissions::from_mode(current.mode))?;
-        pending.as_file().sync_all()?;
-        check_cancelled(&cancelled)?;
-        (self.persist)(pending, &self.path).context("Cannot replace the configuration.")?;
-        directory
-            .sync_all()
-            .context("The configuration changed but directory sync failed.")?;
+        self.write_xml(&self.path, |mut pending, target| {
+            for chunk in bytes.chunks(CHUNK_SIZE) {
+                (self.write)(&mut pending.file, chunk)
+                    .context("Cannot write the configuration.")?;
+                check_cancelled(&cancelled)?;
+            }
+            let metadata = pending.file.metadata()?;
+            if metadata.uid() != current.owner || metadata.gid() != current.group {
+                rustix::fs::fchown(
+                    &pending.file,
+                    Some(rustix::process::Uid::from_raw(current.owner)),
+                    Some(rustix::process::Gid::from_raw(current.group)),
+                )
+                .context("Preserve the configuration owner and group")?;
+            }
+            pending
+                .file
+                .set_permissions(Permissions::from_mode(current.mode))?;
+            pending.file.sync_all()?;
+            check_cancelled(&cancelled)?;
+            (self.persist)(pending, target).context("Cannot replace the configuration.")?;
+            directory
+                .sync_all()
+                .context("The configuration changed but directory sync failed.")
+        })?;
         Ok(backup)
     }
 }
 
-fn check_cancelled(cancelled: &impl Fn() -> bool) -> Result<()> {
+fn check_cancelled(cancelled: &impl Fn() -> bool) -> io::Result<()> {
     if cancelled() {
         return Err(io::Error::new(
             io::ErrorKind::Interrupted,
             "Configuration update cancelled.",
-        )
-        .into());
+        ));
     }
     Ok(())
 }

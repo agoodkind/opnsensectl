@@ -16,7 +16,10 @@ use std::time::Duration;
 
 pub use std::io::Error as TransferError;
 
+pub(crate) use files::Location;
 pub use files::PathPolicy;
+pub(crate) use files::Pending;
+pub(crate) use files::XML_PREFIX;
 pub use files::atomic_write;
 pub use receive::Download;
 pub use receive::Receipt;

@@ -11,6 +11,7 @@ enum Fault {
     Active,
     Abandoned,
     Successful,
+    MissingTask,
     Frozen,
     Preexisting,
     Unproven,
@@ -89,7 +90,7 @@ impl Runner for FakeRunner {
                 self.inspections.set(self.inspections.get() + 1);
                 if self.fault == Fault::Preexisting
                     || (started
-                        && self.fault != Fault::Successful
+                        && !matches!(self.fault, Fault::Successful | Fault::MissingTask)
                         && (self.thaws.get() == 0 || self.fault == Fault::Stuck))
                 {
                     "frozen"
@@ -119,7 +120,11 @@ impl Runner for FakeRunner {
                 ],
             ) => {
                 assert!(!self.attempted.replace(true));
-                return Ok(serde_json::to_string(TASK)?);
+                let progress = "freeze guest filesystem\nsnapshotting 'drive-scsi1'\ninternal qemu snapshot\nthaw guest filesystem\n";
+                if self.fault == Fault::MissingTask {
+                    return Ok(progress.to_owned());
+                }
+                return Ok(format!("{progress}{}\n", serde_json::to_string(TASK)?));
             }
             (
                 "/test/systemd-run",
@@ -189,6 +194,14 @@ async fn g18_snapshot_requests_disk_only_in_a_detached_scope() -> Result<()> {
     assert_eq!(commands.runner.inspections.get(), 2);
     assert_eq!(commands.runner.thaws.get(), 0);
     Ok(())
+}
+
+#[tokio::test(start_paused = true)]
+async fn snapshot_progress_without_a_task_identifier_fails() {
+    let commands = adapter(Fault::MissingTask);
+    let error = commands.create("162", NAME).await.unwrap_err();
+    assert!(format!("{error:#}").contains("did not return a snapshot task ID"));
+    assert_eq!(commands.runner.thaws.get(), 0);
 }
 
 #[tokio::test(start_paused = true)]

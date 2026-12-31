@@ -2,9 +2,15 @@
 use anyhow::Context;
 use anyhow::Result;
 use anyhow::ensure;
+use std::error::Error;
+use std::io;
 use std::path::Path;
 use std::time::Duration;
-use tokio::time::timeout;
+use tokio::time::Instant;
+use tokio::time::sleep;
+use tokio::time::timeout_at;
+use tonic::Code;
+use tonic::Status;
 use tonic::transport::Channel;
 use tonic::transport::Endpoint;
 use v1::IdentifyRequest;
@@ -27,6 +33,55 @@ pub struct Client {
     identity: IdentifyResponse,
 }
 
+fn disconnected(error: &anyhow::Error) -> bool {
+    error.chain().any(|cause| {
+        if let Some(status) = cause.downcast_ref::<Status>() {
+            return status.code() == Code::Unavailable
+                || (status.code() == Code::Cancelled
+                    && status
+                        .source()
+                        .is_some_and(<dyn Error>::is::<tonic::transport::Error>));
+        }
+        cause.downcast_ref::<io::Error>().is_some_and(|io| {
+            matches!(
+                io.kind(),
+                io::ErrorKind::BrokenPipe
+                    | io::ErrorKind::ConnectionReset
+                    | io::ErrorKind::ConnectionAborted
+                    | io::ErrorKind::ConnectionRefused
+                    | io::ErrorKind::UnexpectedEof
+            )
+        })
+    })
+}
+
+async fn identify_before<T, F: Future<Output = Result<T>>>(
+    deadline: Duration,
+    mut identify: impl FnMut() -> F,
+) -> Result<T> {
+    let end = Instant::now()
+        .checked_add(deadline)
+        .context("Invalid connection deadline")?;
+    let mut delay = Duration::from_millis(25);
+    loop {
+        match timeout_at(end, identify())
+            .await
+            .context("Timed out identifying opnsensed")?
+        {
+            Err(error) if disconnected(&error) => {
+                if Instant::now() + delay >= end {
+                    return Err(
+                        error.context("Cannot identify opnsensed before the connection deadline")
+                    );
+                }
+                sleep(delay).await;
+                delay = (delay * 2).min(Duration::from_millis(250));
+            }
+            outcome => return outcome,
+        }
+    }
+}
+
 impl Client {
     /// Check protocol compatibility on a new connection. Release versions may differ.
     pub async fn connect(socket: &Path, deadline: Duration) -> Result<Self> {
@@ -39,7 +94,8 @@ impl Client {
             .to_str()
             .context("Use a UTF-8 management socket path")?;
         let endpoint = Endpoint::from_shared(format!("unix://{path}"))?.connect_timeout(deadline);
-        timeout(deadline, async {
+        // Only retry the read-only identity call. A router operation may already have taken effect.
+        identify_before(deadline, || async {
             let channel = endpoint
                 .connect()
                 .await
@@ -69,7 +125,6 @@ impl Client {
             Ok(Self { channel, identity })
         })
         .await
-        .with_context(|| format!("Timed out opening {path}"))?
     }
 
     pub fn identity(&self) -> &IdentifyResponse {

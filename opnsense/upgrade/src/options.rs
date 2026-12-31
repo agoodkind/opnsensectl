@@ -13,6 +13,7 @@ pub struct Options {
     pub(crate) state_dir: PathBuf,
     pub(crate) ping_target_ipv4: Ipv4Addr,
     pub(crate) ping_target_ipv6: Ipv6Addr,
+    pub egress_interface: Option<String>,
     pub target: String,
     pub exec_timeout: Duration,
     pub upgrade_timeout: Duration,
@@ -50,6 +51,7 @@ impl Options {
             ping_target_ipv6: ping_target_ipv6
                 .parse()
                 .context("Set ping_target_ipv6 to an IPv6 address.")?,
+            egress_interface: None,
             target: String::new(),
             exec_timeout: Duration::from_secs(3600),
             upgrade_timeout: Duration::from_secs(1800),
@@ -72,6 +74,15 @@ impl Options {
             ("gc_older_than", self.gc_older_than),
         ] {
             ensure!(!value.is_zero(), "Set {key} to a positive duration.");
+        }
+        if let Some(interface) = &self.egress_interface {
+            ensure!(
+                interface.starts_with(|c: char| c.is_ascii_alphabetic())
+                    && interface
+                        .bytes()
+                        .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.')),
+                "Set egress_interface to an OPNsense interface name."
+            );
         }
         if !self.target.is_empty() {
             let valid = |part: &str| !part.is_empty() && part.bytes().all(|b| b.is_ascii_digit());

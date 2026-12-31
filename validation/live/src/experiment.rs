@@ -139,7 +139,8 @@ mod tests {
         fn probe(&mut self, kind: Probe) -> Result<(Duration, bool)> {
             self.probes.push(kind);
             if self.stalled {
-                return Ok((Duration::from_secs(181), false));
+                let seconds = [0, 59, 60, 61, 120, 179, 180];
+                return Ok((Duration::from_secs(seconds[self.probes.len() - 1]), false));
             }
             let n = self.probes.len();
             Ok((Duration::from_millis(100 * n as u64), n != 2))
@@ -191,6 +192,7 @@ mod tests {
             panic!("Missing outage")
         };
         assert!(replies.recovery.is_none());
+        assert_eq!(lab.probes, [Probe::Hostname; 7]);
         assert_eq!(lab.interruptions.len(), 1);
         Ok(())
     }

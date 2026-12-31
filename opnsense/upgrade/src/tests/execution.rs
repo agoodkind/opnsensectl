@@ -173,7 +173,7 @@ async fn g09_preview_pending_packages_and_sets_without_install_or_reboot() -> Re
         engine.options.dry_run_execute = true;
         engine.options.target = target.to_owned();
         engine.guest.available_sets = NEW_SETS.to_owned();
-        engine.host.fail = "egress_ipv4";
+        engine.guest.fail = "egress_ipv4";
         let outcome = engine.run().await?;
         let dir = engine.store.root.join(outcome.state.deploy_id);
         let plan: Value = read_json(&dir.join("firmware.plan.json"))?;

@@ -65,7 +65,18 @@ pub fn output(seconds: u32, argv: &[&str]) -> Result<Output> {
 }
 
 pub fn run(seconds: u32, argv: &[&str]) -> Result<String> {
-    let out = output(seconds, argv)?;
+    require_success(argv, output(seconds, argv)?)
+}
+
+pub fn run_with_input(seconds: u32, argv: &[&str], input: &Path) -> Result<String> {
+    let result = timed(seconds, argv)
+        .stdin(File::open(input)?)
+        .output()
+        .with_context(|| format!("Run {}", argv[0]))?;
+    require_success(argv, result)
+}
+
+fn require_success(argv: &[&str], out: Output) -> Result<String> {
     ensure!(
         out.status.success(),
         "{} returned {}: {}",
@@ -137,8 +148,21 @@ pub struct Client {
 
 impl Client {
     pub fn start(command: &[&str], log: &Path, config: &Path) -> Result<Self> {
+        Self::start_with_input(command, log, config, None)
+    }
+
+    pub fn start_with_input(
+        command: &[&str],
+        log: &Path,
+        config: &Path,
+        input: Option<&Path>,
+    ) -> Result<Self> {
         let file = private_file(log)?;
-        let child = timed(300, command)
+        let mut supervisor = timed(300, command);
+        if let Some(input) = input {
+            supervisor.stdin(File::open(input)?);
+        }
+        let child = supervisor
             .env("OPNSENSECTL_CONFIG", config)
             .stdout(file.try_clone()?)
             .stderr(file)
@@ -155,6 +179,21 @@ impl Client {
             self.status = self.child.try_wait()?;
         }
         Ok(self.status)
+    }
+
+    pub fn cancel(&mut self) -> Result<ExitStatus> {
+        if let Some(status) = self.poll()? {
+            return Ok(status);
+        }
+        // GNU timeout forwards TERM to its client before reaping it.
+        let signal = Command::new("/bin/kill")
+            .args(["-TERM", "--", &self.child.id().to_string()])
+            .status()?;
+        ensure!(
+            signal.success(),
+            "Cannot stop workload supervisor: {signal}"
+        );
+        self.finish()
     }
 
     pub fn finish(&mut self) -> Result<ExitStatus> {
@@ -185,6 +224,32 @@ impl Drop for Client {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn compact_and_multiline_agent_replies_report_equal_upload_progress() -> Result<()> {
+        let data = serde_json::json!({
+            "bytes": 20_480_000,
+            "transfer_id": null,
+            "committed_offset": null,
+        });
+        for output in [
+            serde_json::to_string(&data)?,
+            serde_json::to_string_pretty(&data)?,
+        ] {
+            let reply = serde_json::json!({
+                "exitcode":0, "exited":1, "out-data":output, "out-truncated":0,
+            });
+            for raw in [
+                serde_json::to_vec(&reply)?,
+                serde_json::to_vec_pretty(&reply)?,
+            ] {
+                let decoded = decode_reply(&raw)?;
+                let upload: crate::guest::Upload = serde_json::from_str(&decoded)?;
+                assert_eq!(upload.bytes, 20_480_000);
+            }
+        }
+        Ok(())
+    }
 
     #[test]
     fn ignore_output_from_failed_or_truncated_guest_measurements() -> Result<()> {

@@ -54,9 +54,13 @@ async fn blocking<T: Send + 'static>(
     spawn_blocking(operation)
         .await
         .map_err(|error| Status::internal(format!("Worker task failed. {error}")))?
-        .map_err(|error| match error.downcast::<io::Error>() {
-            Ok(io) => io_status(io),
-            Err(other) => Status::failed_precondition(format!("{other:#}")),
+        .map_err(|error| {
+            let message = format!("{error:#}");
+            if let Some(io) = error.downcast_ref::<io::Error>() {
+                io_status(io::Error::new(io.kind(), message))
+            } else {
+                Status::failed_precondition(message)
+            }
         })
 }
 
@@ -72,6 +76,12 @@ pub struct Daemon {
 }
 
 impl Daemon {
+    #[cfg(target_os = "freebsd")]
+    pub fn with_executor(mut self, executor: LocalExecutor) -> Self {
+        self.executor = executor;
+        self
+    }
+
     pub fn new(config: Config, shutdown: CancellationToken) -> Result<Self> {
         config.validate()?;
         let releases = config.releases()?;

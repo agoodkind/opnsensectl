@@ -3,6 +3,10 @@ use anyhow::Result;
 use anyhow::ensure;
 use clap::Parser;
 use clap::Subcommand;
+#[cfg(target_os = "freebsd")]
+use opnsense_core::command::LocalExecutor;
+#[cfg(target_os = "freebsd")]
+use opnsense_core::command::run_guardian;
 use opnsensed::config::Config;
 use opnsensed::rpc::Daemon;
 use std::path::PathBuf;
@@ -34,11 +38,50 @@ enum Mode {
     Supervise,
     /// Serve management calls using the selected release.
     Worker,
+    #[cfg(target_os = "freebsd")]
+    #[command(hide = true)]
+    CommandGuardian {
+        #[arg(long)]
+        worker: u32,
+        #[arg(long)]
+        control: PathBuf,
+        #[arg(long)]
+        shutdown_timeout_ms: u64,
+        #[arg(long)]
+        input_bytes: usize,
+        #[arg(long)]
+        sudo: bool,
+        #[arg(last = true, required = true)]
+        argv: Vec<String>,
+    },
 }
 
 #[tokio::main(flavor = "current_thread")]
 async fn main() -> Result<()> {
     let options = Options::parse();
+    #[cfg(target_os = "freebsd")]
+    if let Mode::CommandGuardian {
+        worker,
+        control,
+        shutdown_timeout_ms,
+        input_bytes,
+        sudo,
+        argv,
+    } = options.operation
+    {
+        let (program, args) = argv.split_first().context("Specify a guardian command")?;
+        run_guardian(
+            worker,
+            &control,
+            std::time::Duration::from_millis(shutdown_timeout_ms),
+            input_bytes,
+            program,
+            args,
+            sudo,
+        )
+        .await?;
+        return Ok(());
+    }
     ensure!(
         options.config.is_absolute(),
         "Specify an absolute configuration path"
@@ -62,5 +105,14 @@ async fn main() -> Result<()> {
         return supervisor::run(&config, &options.config, stop).await;
     }
     let listener = Listener::bind(&config.socket).context("Bind the management socket")?;
-    Daemon::new(config, stop)?.serve(listener).await
+    #[cfg(target_os = "freebsd")]
+    let executor = LocalExecutor::guarded(
+        std::env::current_exe()?,
+        config.control.clone(),
+        config.shutdown_limit(),
+    );
+    let daemon = Daemon::new(config, stop)?;
+    #[cfg(target_os = "freebsd")]
+    let daemon = daemon.with_executor(executor);
+    daemon.serve(listener).await
 }

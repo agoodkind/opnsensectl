@@ -4,6 +4,8 @@ use std::cell::RefCell;
 use std::fs;
 use tempfile::TempDir;
 
+mod interruptions;
+
 struct Setup {
     _root: TempDir,
     releases: Releases,
@@ -93,6 +95,29 @@ fn active_file_damage_cannot_report_a_verified_worker() -> Result<()> {
     fs::remove_file(s.releases.select()?.1)?;
     assert!(s.releases.status().is_err());
     assert_eq!(s.releases.select()?.0.active, prior);
+    Ok(())
+}
+
+#[test]
+fn an_installed_candidate_cannot_replace_the_selection_before_publication() -> Result<()> {
+    let fixture = Setup::new()?;
+    let original = fixture.verified(b"original")?;
+    let candidate = Receipt::from_bytes(b"candidate").sha256_hex;
+    fs::write(&fixture.staged, b"candidate")?;
+    fixture.releases.install(&fixture.staged, &candidate)?;
+    let published = fixture.releases.verify(&candidate)?;
+    assert_eq!(fs::read(&published)?, b"candidate");
+
+    let root = fixture.staged.parent().unwrap();
+    let restarted = Releases::new(root.join("state"), root.join("bin"))?;
+    let (selected, executable) = restarted.select()?;
+    assert_eq!(selected.active, original);
+    assert_eq!(fs::read(executable)?, b"original");
+    assert_eq!(
+        restarted.activate(&fixture.staged, &candidate)?.active,
+        candidate
+    );
+    assert_eq!(restarted.select()?.1, published);
     Ok(())
 }
 

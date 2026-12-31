@@ -2,6 +2,8 @@ use anyhow::Context;
 use anyhow::Result;
 use anyhow::bail;
 use anyhow::ensure;
+#[cfg(target_os = "freebsd")]
+use opnsense_core::command::wait_for_guardians;
 use opnsense_core::deployment::Health;
 use opnsense_core::deployment::Record;
 use opnsense_core::deployment::Releases;
@@ -13,6 +15,7 @@ use rustix::process::Signal;
 use rustix::process::kill_process;
 use std::fs;
 use std::fs::OpenOptions;
+use std::io;
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::Path;
 use std::time::Duration;
@@ -21,6 +24,10 @@ use tokio::process::Command;
 use tokio::time::sleep;
 use tokio::time::timeout;
 use tokio_util::sync::CancellationToken;
+
+#[cfg(test)]
+#[path = "supervisor_tests.rs"]
+mod tests;
 
 const RETRY: Duration = Duration::from_millis(100);
 
@@ -113,6 +120,22 @@ async fn monitor(
 }
 
 pub async fn run(config: &Config, path: &Path, stop: CancellationToken) -> Result<()> {
+    supervise(config, stop, |executable| {
+        Command::new(executable)
+            .arg("--config")
+            .arg(path)
+            .arg("worker")
+            .kill_on_drop(true)
+            .spawn()
+    })
+    .await
+}
+
+async fn supervise(
+    config: &Config,
+    stop: CancellationToken,
+    mut spawn: impl FnMut(&Path) -> io::Result<Child>,
+) -> Result<()> {
     let guard = OpenOptions::new()
         .create(true)
         .truncate(false)
@@ -124,16 +147,19 @@ pub async fn run(config: &Config, path: &Path, stop: CancellationToken) -> Resul
         .try_lock()
         .context("Another supervisor owns the worker")?;
     let releases = config.releases()?;
+    #[cfg(target_os = "freebsd")]
+    wait_for_guardians(&config.control, config.shutdown_limit()).await?;
     while !stop.is_cancelled() {
         let (record, executable) = releases.select()?;
-        match Command::new(executable)
-            .arg("--config")
-            .arg(path)
-            .arg("worker")
-            .kill_on_drop(true)
-            .spawn()
-        {
-            Ok(child) => monitor(config, &releases, &record, child, &stop).await?,
+        match spawn(&executable) {
+            Ok(child) => {
+                let stopped = monitor(config, &releases, &record, child, &stop).await;
+                #[cfg(target_os = "freebsd")]
+                let settled = wait_for_guardians(&config.control, config.shutdown_limit()).await;
+                stopped?;
+                #[cfg(target_os = "freebsd")]
+                settled?;
+            }
             Err(error) if record.health == Health::Trying => {
                 eprintln!("Cannot start candidate. {error}")
             }

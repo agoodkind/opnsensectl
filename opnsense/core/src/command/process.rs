@@ -15,6 +15,8 @@ use tokio::io::AsyncReadExt;
 use tokio::io::AsyncWrite;
 use tokio::io::AsyncWriteExt;
 use tokio::process::Child;
+use tokio::process::ChildStderr;
+use tokio::process::ChildStdout;
 use tokio::process::Command;
 use tokio::sync::oneshot;
 use tokio::time::Instant;
@@ -24,7 +26,7 @@ use tokio_util::sync::CancellationToken;
 
 const DRAIN_LIMIT: Duration = Duration::from_secs(2);
 
-async fn feed(mut input: impl AsyncWrite + Unpin, bytes: &[u8]) -> io::Result<()> {
+pub(super) async fn feed(mut input: impl AsyncWrite + Unpin, bytes: &[u8]) -> io::Result<()> {
     match input.write_all(bytes).await {
         Err(error) if error.kind() == io::ErrorKind::BrokenPipe => Ok(()),
         result => result,
@@ -62,7 +64,7 @@ async fn collect(
     }
 }
 
-fn kill_group(child: &Child) -> io::Result<()> {
+pub(super) fn kill_group(child: &Child) -> io::Result<()> {
     let pid = child
         .id()
         .and_then(|id| Pid::from_raw(id as i32))
@@ -95,6 +97,18 @@ async fn wait(
     Ok((status, true))
 }
 
+pub(super) fn command(program: &str, args: &[String], sudo: bool) -> Command {
+    let mut command = if sudo {
+        let mut command = Command::new("sudo");
+        command.args(["-n", "--"]).arg(program);
+        command
+    } else {
+        Command::new(program)
+    };
+    command.args(args).process_group(0);
+    command
+}
+
 pub(super) async fn run(request: Request, cancelled: CancellationToken) -> io::Result<Output> {
     if cancelled.is_cancelled() {
         return Err(io::Error::new(
@@ -102,17 +116,8 @@ pub(super) async fn run(request: Request, cancelled: CancellationToken) -> io::R
             "Command cancelled before start",
         ));
     }
-    let mut command = if request.sudo {
-        let mut command = Command::new("sudo");
-        command.args(["-n", "--"]).arg(&request.program);
-        command
-    } else {
-        Command::new(&request.program)
-    };
     let started = Instant::now();
-    let mut child = command
-        .args(request.args)
-        .process_group(0)
+    let mut child = command(&request.program, &request.args, request.sudo)
         .kill_on_drop(true)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
@@ -133,17 +138,34 @@ pub(super) async fn run(request: Request, cancelled: CancellationToken) -> io::R
         .stderr
         .take()
         .ok_or_else(|| io::Error::other("Missing child stderr"))?;
+    finish(
+        wait(&mut child, started + request.timeout, cancelled),
+        feed(input, &request.stdin),
+        out,
+        err,
+        started,
+    )
+    .await
+}
+
+pub(super) async fn finish(
+    lifecycle: impl Future<Output = io::Result<(ExitStatus, bool)>>,
+    input: impl Future<Output = io::Result<()>>,
+    out: ChildStdout,
+    err: ChildStderr,
+    started: Instant,
+) -> io::Result<Output> {
     let mut stdout = Captured::default();
     let mut stderr = Captured::default();
     let (done, exited) = oneshot::channel();
     let lifecycle = async {
-        let result = wait(&mut child, started + request.timeout, cancelled).await;
+        let result = lifecycle.await;
         drop(done);
         result
     };
     let pipes = collect(exited, async {
         tokio::try_join!(
-            feed(input, &request.stdin),
+            input,
             capture(out, &mut stdout, MAX_OUTPUT),
             capture(err, &mut stderr, MAX_OUTPUT)
         )?;

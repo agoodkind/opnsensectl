@@ -1,8 +1,16 @@
 //! Execute one program with explicit arguments and a private process group.
+#[cfg(target_os = "freebsd")]
+mod guardian;
 mod process;
 
+#[cfg(target_os = "freebsd")]
+pub use guardian::run_guardian;
+#[cfg(target_os = "freebsd")]
+pub use guardian::wait_for_guardians;
 use std::io;
 use std::path::Path;
+#[cfg(target_os = "freebsd")]
+use std::path::PathBuf;
 use std::time::Duration;
 use tokio_util::sync::CancellationToken;
 use tokio_util::task::TaskTracker;
@@ -86,9 +94,23 @@ pub trait Executor: Send + Sync {
 pub struct LocalExecutor {
     stop: CancellationToken,
     tasks: TaskTracker,
+    #[cfg(target_os = "freebsd")]
+    guardian: Option<guardian::Launcher>,
 }
 
 impl LocalExecutor {
+    #[cfg(target_os = "freebsd")]
+    pub fn guarded(program: PathBuf, control: PathBuf, shutdown_limit: Duration) -> Self {
+        Self {
+            guardian: Some(guardian::Launcher {
+                program,
+                control,
+                shutdown_limit,
+            }),
+            ..Self::default()
+        }
+    }
+
     pub async fn shutdown(&self) {
         self.stop.cancel();
         self.tasks.close();
@@ -101,6 +123,10 @@ impl Executor for LocalExecutor {
         request.validate()?;
         let cancel = self.stop.child_token();
         let _cancel_if_dropped = cancel.clone().drop_guard();
+        #[cfg(target_os = "freebsd")]
+        if let Some(guardian) = self.guardian.clone() {
+            return self.tasks.spawn(guardian.run(request, cancel)).await?;
+        }
         self.tasks.spawn(process::run(request, cancel)).await?
     }
 }

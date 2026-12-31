@@ -1,4 +1,6 @@
 mod command;
+mod configuration;
+mod dns;
 mod install;
 mod notify;
 mod transfer;
@@ -10,6 +12,7 @@ use anyhow::bail;
 use anyhow::ensure;
 use clap::Parser;
 use clap::Subcommand;
+use configuration::Service;
 use opnsense_core::configuration::transform;
 use opnsense_core::transfer::atomic_write;
 use opnsense_proto::Client;
@@ -126,6 +129,27 @@ enum ConfigCommand {
     Read,
     /// Back up existing settings and replace them with validated XML.
     Write { file: PathBuf },
+    /// Replace configuration XML and request service reloads.
+    Apply {
+        file: PathBuf,
+        /// Also reload the selected service. Repeat this option for each service.
+        #[arg(long, value_enum)]
+        reload: Vec<Service>,
+    },
+    /// Apply changes to the firewall and selected services after an edit.
+    Reload {
+        #[arg(value_enum)]
+        services: Vec<Service>,
+    },
+    /// Check that FRR removed a BGP network from disk and the running daemon.
+    VerifyRouteRemoval { prefix: String },
+    /// Verify a plain IPv4 DNS forwarder and an uncached A record.
+    VerifyDns(dns::ValidationSpec),
+    /// Check a loaded IPsec connection and its remote address.
+    VerifyIpsec {
+        connection: String,
+        remote: std::net::IpAddr,
+    },
     /// Save a private configuration backup on OPNsense.
     Backup {
         #[arg(long, default_value = "")]
@@ -245,6 +269,37 @@ async fn main() -> Result<()> {
                         stall,
                     )
                     .await
+                }
+                Action::Config(ConfigCommand::Apply { file, reload }) => {
+                    push(
+                        &client,
+                        &file,
+                        Target::ConfigurationLabel("import".into()),
+                        None,
+                        stall,
+                    )
+                    .await?;
+                    configuration::reload(&client, &reload, settings.limit())
+                        .await
+                        .context("OPNsense saved config.xml. Applying the configuration failed")
+                }
+                Action::Config(ConfigCommand::Reload { services }) => {
+                    configuration::reload(&client, &services, settings.limit()).await
+                }
+                Action::Config(ConfigCommand::VerifyRouteRemoval { prefix }) => {
+                    configuration::verify_route_removal(&client, &prefix, settings.limit()).await
+                }
+                Action::Config(ConfigCommand::VerifyIpsec { connection, remote }) => {
+                    configuration::verify_ipsec(&client, &connection, remote, settings.limit())
+                        .await
+                }
+                Action::Config(ConfigCommand::VerifyDns(spec)) => {
+                    dns::validate(&client, &spec, settings.limit()).await?;
+                    println!(
+                        "Both DNS queries returned {} for {}",
+                        spec.expected, spec.record
+                    );
+                    Ok(())
                 }
                 Action::Config(ConfigCommand::Write { file }) => {
                     push(

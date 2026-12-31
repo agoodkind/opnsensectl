@@ -7,7 +7,7 @@ const CHILD: &str = "pre-upgrade-26x-1700000001";
 #[tokio::test(start_paused = true)]
 async fn g17_auto_rollback_starts_stopped_router_and_redials_until_guest_answers() -> Result<()> {
     let (_dir, mut engine) = setup()?;
-    engine.host.fail = "egress_ipv4";
+    engine.guest.fail = "egress_ipv4";
     let outcome = engine.run().await?;
     assert_eq!(outcome.reached, Phase::RolledBack);
     assert!(outcome.auto_rollback);

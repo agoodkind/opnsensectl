@@ -37,7 +37,6 @@ async fn g15_check_egress_daemon_and_guest_independently() -> Result<()> {
         engine.guest.desired = INITIAL.to_owned();
         engine.prepare().await?;
         engine.execute().await?;
-        engine.host.fail = failure;
         engine.guest.fail = failure;
         let (state, report) = engine.validate().await?;
         assert_eq!(report.checks.len(), 4);
@@ -59,11 +58,35 @@ async fn g15_check_egress_daemon_and_guest_independently() -> Result<()> {
 async fn g15_opt_in_to_manual_decision_on_partial_validation() -> Result<()> {
     let (_dir, mut engine) = setup()?;
     engine.options.accept_partial = true;
-    engine.host.fail = "egress_ipv6";
+    engine.guest.fail = "egress_ipv6";
     let outcome = engine.run().await?;
     assert_eq!(outcome.reached, Phase::ValidatedPartial);
     assert!(!outcome.auto_rollback);
     assert!(engine.commit().await.is_err());
+    Ok(())
+}
+
+#[tokio::test(start_paused = true)]
+async fn h12_egress_requires_the_intended_router_interface() -> Result<()> {
+    let (_dir, mut engine) = setup()?;
+    engine.options.egress_interface = Some("vtnet1".to_owned());
+    engine.guest.target_interface = Some("vtnet0");
+    engine.prepare().await?;
+    engine.execute().await?;
+    let (state, report) = engine.validate().await?;
+    assert_eq!(state.failing_check, ["egress_ipv4", "egress_ipv6"]);
+    assert_eq!(
+        engine
+            .guest
+            .calls("/sbin/ping", &["-n", "-c", "1", "-t", "5", "192.0.2.1"]),
+        0
+    );
+    assert!(
+        report.checks[..2]
+            .iter()
+            .all(|check| check.note.contains("Expected vtnet1"))
+    );
+    assert!(report.checks[2..].iter().all(|check| check.pass));
     Ok(())
 }
 

@@ -95,7 +95,6 @@ impl<R: Runner> Commands<R> {
             .await;
         let mut failed_task = None;
         let result = match response {
-            Ok(raw) if raw.is_empty() || raw == "null" => Ok(()),
             Ok(raw) => {
                 self.finish_snapshot(&node, vmid, &raw, &mut failed_task)
                     .await
@@ -126,8 +125,15 @@ impl<R: Runner> Commands<R> {
         raw: &str,
         failed_task: &mut Option<String>,
     ) -> Result<()> {
+        // pvesh writes snapshot progress before the JSON result when it starts a local worker.
+        let reply = raw
+            .lines()
+            .rev()
+            .map(str::trim)
+            .find(|line| !line.is_empty())
+            .context("Proxmox did not return a snapshot task ID.")?;
         let upid: String =
-            serde_json::from_str(raw).context("Proxmox did not return a snapshot task ID.")?;
+            serde_json::from_str(reply).context("Proxmox did not return a snapshot task ID.")?;
         let parts: Vec<_> = upid.split(':').collect();
         ensure!(
             parts.len() == 9

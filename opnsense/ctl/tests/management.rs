@@ -108,6 +108,21 @@ async fn operate_an_isolated_guest_over_the_management_socket() -> Result<()> {
     )
     .await?;
     assert_ne!(run(&path, &["config", "read"]).await?, original);
+    let invalid = base.join("invalid.toml");
+    for config in [
+        "socket='/missing.sock'\ntimeout_ms=1000\ntransfer_timeout_ms=1000\n",
+        "vmdi=162\nsocket='/missing.sock'\ntimeout_ms=1000\ntransfer_timeout_ms=1000\n",
+    ] {
+        fs::write(&invalid, config)?;
+        let failed = Command::new(env!("CARGO_BIN_EXE_opnsensectl"))
+            .env("OPNSENSECTL_CONFIG", &invalid)
+            .args(["upgrade", "prepare"])
+            .output()
+            .await?;
+        assert_eq!(failed.status.code(), Some(1));
+        let error = String::from_utf8(failed.stderr)?;
+        assert!(error.contains("vmid") || error.contains("vmdi"), "{error}");
+    }
     let value = run(
         &path,
         &["config", "xpath", "get", "/opnsense/system/hostname/text()"],

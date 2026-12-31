@@ -21,6 +21,7 @@ pub struct Settings {
     state_dir: PathBuf,
     ping_target_ipv4: String,
     ping_target_ipv6: String,
+    egress_interface: Option<String>,
     target: Option<String>,
     exec_timeout_ms: Option<u64>,
     upgrade_timeout_ms: Option<u64>,
@@ -118,6 +119,7 @@ pub async fn run(settings: super::Settings, phase: Phase) -> Result<()> {
         &upgrade.ping_target_ipv4,
         &upgrade.ping_target_ipv6,
     )?;
+    options.egress_interface = upgrade.egress_interface;
     if let Some(target) = upgrade.target {
         options.target = target;
     }
