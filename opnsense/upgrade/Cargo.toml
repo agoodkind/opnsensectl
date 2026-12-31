@@ -1,0 +1,23 @@
+[package]
+name = "opnsense-upgrade"
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+anyhow = "1"
+chrono = { version = "0.4", default-features = false, features = ["serde", "std"] }
+getrandom = "0.4"
+roxmltree = "0.21"
+serde.workspace = true
+serde_json = "1"
+sha2 = "0.10"
+tempfile = "3"
+tokio = { workspace = true, features = ["process"] }
+
+[dev-dependencies]
+tokio = { workspace = true, features = ["test-util"] }
