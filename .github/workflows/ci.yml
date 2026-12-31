@@ -33,6 +33,8 @@ jobs:
       - run: cargo clippy --locked --workspace --all-targets --no-default-features --target x86_64-unknown-linux-musl -- -D warnings
       - run: cargo clippy --locked --workspace --all-targets --target x86_64-unknown-freebsd -- -D warnings
       - run: cargo test --locked --workspace -- --nocapture
+      - run: cargo clippy --locked -p serial-trials --all-targets --features rust-services -- -D warnings
+      - run: cargo test --locked -p serial-trials --features rust-services
 
   go:
     uses: agoodkind/go-makefile/.github/workflows/_ci.yml@main

@@ -339,12 +339,31 @@ func stopService(t *testing.T, command *exec.Cmd) int {
 	return 0
 }
 
+// macOS limits Unix socket paths to 104 bytes. Go includes a full test
+// name in t.TempDir paths, which can leave too little room for a socket.
+func socketDir(t *testing.T) string {
+	t.Helper()
+
+	dir, err := os.MkdirTemp("", "sock-")
+	if err != nil {
+		t.Fatalf("create socket directory: %v", err)
+	}
+
+	t.Cleanup(func() {
+		if err := os.RemoveAll(dir); err != nil {
+			t.Errorf("remove socket directory: %v", err)
+		}
+	})
+
+	return dir
+}
+
 // TestHostServeWithValidConfigServesTheProbeSocket starts the bridge from a
 // complete [opnsense.host], with a stale file left at the probe socket path,
 // and waits for the bridge to replace it with a root-only socket.
 func TestHostServeWithValidConfigServesTheProbeSocket(t *testing.T) {
 	t.Parallel()
-	dir := t.TempDir()
+	dir := socketDir(t)
 	listen := writeTestFile(t, dir, "bridge.sock", "stale")
 	configPath := writeTestFile(
 		t,
@@ -436,7 +455,7 @@ func TestHostServeRejectsAnInvalidUpstream(t *testing.T) {
 // [opnsense.drain] with a notify socket and waits for its READY=1.
 func TestHostDrainWithValidConfigReportsReady(t *testing.T) {
 	t.Parallel()
-	dir := t.TempDir()
+	dir := socketDir(t)
 	notifyPath := filepath.Join(dir, "notify.sock")
 	notify, err := net.ListenUnixgram("unixgram", &net.UnixAddr{Name: notifyPath, Net: "unixgram"})
 	if err != nil {

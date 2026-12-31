@@ -144,7 +144,10 @@ struct Live<'a> {
     run: &'a Run<'a>,
     dir: &'a Path,
     clients: Vec<Client>,
+    #[cfg(not(feature = "rust-services"))]
     baseline: u64,
+    #[cfg(feature = "rust-services")]
+    meter: Option<crate::meter::Meter>,
     begin: Instant,
     trigger: Trigger<'a>,
     interrupted: Option<Instant>,
@@ -178,12 +181,23 @@ impl<'a> Live<'a> {
             Activity::Output => &[CLI, "exec", "/bin/dd", "if=/dev/zero", "bs=1m", "count=3"],
             Activity::Config => CONFIG,
         };
+        #[cfg(not(feature = "rust-services"))]
         let baseline = services::written(resources_before[0].pid)?;
+        #[cfg(feature = "rust-services")]
+        let meter = matches!(trial.activity, Activity::Config | Activity::Output)
+            .then(|| crate::meter::Meter::start(dir))
+            .transpose()?;
+        let profile = Path::new(crate::process::CONFIG_PATH);
+        #[cfg(feature = "rust-services")]
+        let profile = meter
+            .as_ref()
+            .map_or(profile, |meter| meter.config.as_path());
         let mut clients = Vec::new();
         for n in 1..=work.clients {
             clients.push(Client::start(
                 command,
                 &dir.join(format!("client-{n}.log")),
+                profile,
             )?);
         }
         let trigger = Trigger {
@@ -199,7 +213,10 @@ impl<'a> Live<'a> {
             run,
             dir,
             clients,
+            #[cfg(not(feature = "rust-services"))]
             baseline,
+            #[cfg(feature = "rust-services")]
+            meter,
             begin: Instant::now(),
             trigger,
             interrupted: None,
@@ -302,10 +319,45 @@ impl<'a> Live<'a> {
             retire(self.dir, key)?;
         }
         if trial.activity == Activity::Pull {
-            fs::remove_file(self.dir.join("download"))?;
+            if cfg!(feature = "rust-services") {
+                ensure!(
+                    !self.dir.join("download").try_exists()? && download_bytes(self.dir)? == 0,
+                    "Interrupted download left a file"
+                );
+            } else {
+                fs::remove_file(self.dir.join("download"))?;
+            }
         }
         Ok(())
     }
+}
+
+// Rust publishes the destination only after a verified download completes.
+fn download_bytes(dir: &Path) -> Result<u64> {
+    let mut bytes = None;
+    for entry in fs::read_dir(dir)? {
+        let entry = entry?;
+        let name = entry.file_name();
+        let Some(id) = name
+            .to_str()
+            .and_then(|s| s.strip_prefix(".opnsense."))
+            .and_then(|s| s.strip_suffix(".tmp"))
+        else {
+            continue;
+        };
+        ensure!(
+            id.len() == 32 && id.bytes().all(|b| b.is_ascii_hexdigit()) && bytes.is_none(),
+            "Unexpected temporary download"
+        );
+        let metadata = match fs::symlink_metadata(entry.path()) {
+            Ok(meta) => meta,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(e) => return Err(e.into()),
+        };
+        ensure!(metadata.is_file(), "Expected a regular download file");
+        bytes = Some(metadata.len());
+    }
+    Ok(bytes.unwrap_or_default())
 }
 
 impl Station for Live<'_> {
@@ -319,6 +371,7 @@ impl Station for Live<'_> {
         };
         thread::sleep(Duration::from_micros(interval));
         let bytes = match activity {
+            Activity::Pull if cfg!(feature = "rust-services") => download_bytes(self.dir)?,
             Activity::Pull => match fs::metadata(self.dir.join("download")) {
                 Ok(meta) => meta.len(),
                 Err(e) if e.kind() == std::io::ErrorKind::NotFound => 0,
@@ -328,6 +381,13 @@ impl Station for Live<'_> {
                 let response = guest(&[HELPER, "progress", &self.trigger.upload_key.to_string()])?;
                 serde_json::from_str::<Upload>(&response)?.bytes
             }
+            #[cfg(feature = "rust-services")]
+            Activity::Config | Activity::Output => self
+                .meter
+                .as_ref()
+                .context("Missing workload measurement socket")?
+                .progress()?,
+            #[cfg(not(feature = "rust-services"))]
             Activity::Config | Activity::Output => {
                 services::written(self.trigger.resources_before[0].pid)?
                     .checked_sub(self.baseline)
@@ -495,4 +555,26 @@ fn execute(dir: &Path, plan: &[Trial], storage: Storage) -> Result<()> {
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod download_tests {
+    use super::*;
+    #[test]
+    fn measure_only_the_active_partial_download() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        fs::write(dir.path().join("download"), b"old")?;
+        assert_eq!(download_bytes(dir.path())?, 0);
+        fs::write(
+            dir.path().join(format!(".opnsense.{}.tmp", "a".repeat(32))),
+            b"new data",
+        )?;
+        assert_eq!(download_bytes(dir.path())?, 8);
+        fs::write(
+            dir.path().join(format!(".opnsense.{}.tmp", "b".repeat(32))),
+            b"ambiguous",
+        )?;
+        assert!(download_bytes(dir.path()).is_err());
+        Ok(())
+    }
 }

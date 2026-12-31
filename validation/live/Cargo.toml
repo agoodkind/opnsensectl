@@ -8,12 +8,17 @@ publish.workspace = true
 [lints]
 workspace = true
 
+[features]
+rust-services = ["dep:tokio", "dep:transport-local"]
+
 [dependencies]
 anyhow = "1"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 sha2 = "0.10"
 toml = "0.9"
+tokio = { workspace = true, optional = true }
+transport-local = { workspace = true, optional = true }
 
 [dev-dependencies]
 tempfile = "3"

@@ -35,7 +35,35 @@ use std::path::Path;
 
 const SOURCE: &str = "/var/lib/oss162/validation";
 const REMOTE: &str = "/tmp/oss162-validation";
-const HOST_CONFIG: &str = include_str!("../host.toml");
+fn host_config() -> String {
+    if cfg!(feature = "rust-services") {
+        include_str!("../../../packaging/linux/config.toml.in").replace("@VMID@", "162")
+    } else {
+        include_str!("../host.toml").to_owned()
+    }
+}
+
+fn verify_transport() -> Result<()> {
+    for (path, template) in [
+        (
+            "/etc/transport/162/host.toml",
+            include_str!("../../../packaging/linux/host.toml.in"),
+        ),
+        (
+            "/etc/transport/162/drain.toml",
+            include_str!("../../../packaging/linux/drain.toml.in"),
+        ),
+    ] {
+        let expected = template
+            .replace("@VMID@", "162")
+            .replace("@QEMU_SOCKET@", "/var/run/qemu-server/162.mwanrpc");
+        ensure!(
+            fs::read_to_string(path)?.parse::<toml::Table>()? == expected.parse::<toml::Table>()?,
+            "Check the VM 162 transport settings in {path}"
+        );
+    }
+    Ok(())
+}
 const SIZES: [u64; 2] = [64, 256];
 
 pub fn local(size: u64) -> String {
@@ -62,7 +90,7 @@ fn verify_config(config: &str, guest_vm: &str) -> Result<()> {
         "Check VM 162 identity and serial port"
     );
     ensure!(
-        config.parse::<toml::Table>()? == HOST_CONFIG.parse::<toml::Table>()?,
+        config.parse::<toml::Table>()? == host_config().parse::<toml::Table>()?,
         "Install the dedicated VM 162 host configuration"
     );
     Ok(())
@@ -99,6 +127,9 @@ impl Lab {
             host(&["qm", "status", "162"])?.trim() == "status: running",
             "Start VM 162"
         );
+        if cfg!(feature = "rust-services") {
+            verify_transport()?;
+        }
         let storage = Storage::read()?;
         ensure!(
             storage == expected,
@@ -196,7 +227,7 @@ fn stored_inputs(dir: &Path) -> Result<[Fingerprint; 3]> {
     Ok(verified)
 }
 
-pub fn prepare(helper: &str) -> Result<()> {
+pub fn prepare(helper: &str, inputs: Option<&Path>) -> Result<()> {
     ensure!(
         fs::metadata(helper)?.is_file(),
         "Supply the FreeBSD serial-guest binary"
@@ -228,12 +259,24 @@ pub fn prepare(helper: &str) -> Result<()> {
         let target = remote(size);
         if !reuse {
             let mut out = private_file(Path::new(&source))?;
-            let mut random = File::open("/dev/urandom")?.take(size * MIB);
+            let mut input = match inputs {
+                Some(path) => File::open(path.join(format!("{size}.bin")))?,
+                None => File::open("/dev/urandom")?,
+            }
+            .take(size * MIB);
             ensure!(
-                io::copy(&mut random, &mut out)? == size * MIB,
-                "Incomplete random input"
+                io::copy(&mut input, &mut out)? == size * MIB,
+                "Incomplete test input"
             );
             out.sync_all()?;
+        }
+        if let Some(path) = inputs {
+            let original = path.join(format!("{size}.bin"));
+            ensure!(
+                fingerprint(&source)?
+                    == fingerprint(original.to_str().context("Invalid original path")?)?,
+                "The {size} MiB file differs from the baseline"
+            );
         }
         let expected = upload(&source, &target)?;
         let copy = format!("{source}.returned");
@@ -270,9 +313,10 @@ mod tests {
     #[test]
     fn refuse_a_different_guest_or_host_socket() -> Result<()> {
         let config = "name: oss162-router\nargs: socket,path=/var/run/qemu-server/162.mwanrpc,server=on virtserialport,name=io.goodkind.mwan-opnsense.0";
-        verify_config(HOST_CONFIG, config)?;
-        assert!(verify_config(HOST_CONFIG, &config.replace("router", "other")).is_err());
-        assert!(verify_config(&HOST_CONFIG.replace("oss162.sock", "other.sock"), config).is_err());
+        let expected = host_config();
+        verify_config(&expected, config)?;
+        assert!(verify_config(&expected, &config.replace("router", "other")).is_err());
+        assert!(verify_config(&expected.replace(".sock", ".other.sock"), config).is_err());
         Ok(())
     }
 }

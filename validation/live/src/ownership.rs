@@ -14,8 +14,16 @@ use std::process::Command;
 
 const MANAGEMENT: &str = "/dev/vtcon/io.goodkind.mwan-opnsense.0";
 const AGENT: &str = "/dev/vtcon/org.qemu.guest_agent.0";
-const SUPERVISOR: &str = "/var/run/mwan_opnsense.pid";
-const WORKER: &str = "/var/run/mwan_opnsense.child.pid";
+const SUPERVISOR: &str = if cfg!(feature = "rust-services") {
+    "/var/run/transport_guest.pid"
+} else {
+    "/var/run/mwan_opnsense.pid"
+};
+const WORKER: &str = if cfg!(feature = "rust-services") {
+    "/var/run/transport_guest.service.pid"
+} else {
+    "/var/run/mwan_opnsense.child.pid"
+};
 
 #[derive(Serialize, Deserialize, Debug)]
 pub struct Owners {

@@ -150,7 +150,7 @@ func TestClientToChardev(t *testing.T) {
 // TestNotifyWithFD proves the hand-built SCM_RIGHTS notify delivers both the
 // state payload and a working duplicate of the sent fd.
 func TestNotifyWithFD(t *testing.T) {
-	dir := t.TempDir()
+	dir := socketDir(t)
 	sockPath := filepath.Join(dir, "notify.sock")
 	rconn, err := net.ListenUnixgram("unixgram", &net.UnixAddr{Name: sockPath, Net: "unixgram"})
 	if err != nil {
@@ -230,7 +230,7 @@ func TestNotifyWithFDNoSocket(t *testing.T) {
 // on the relay socket, bidirectional data, the wedge-prevention property (the
 // chardev keeps draining after the bridge drops), and bridge reconnect.
 func TestDrainRelayEndToEnd(t *testing.T) {
-	dir := t.TempDir()
+	dir := socketDir(t)
 	chardevPath := filepath.Join(dir, "chardev.sock")
 	relayPath := filepath.Join(dir, "relay.sock")
 
@@ -504,7 +504,7 @@ func TestStaleChunkDroppedOnClientSwap(t *testing.T) {
 // TestAcquireListenerNoUnlink proves a socket-activated listener does not unlink
 // its path on Close, since systemd owns it.
 func TestAcquireListenerNoUnlink(t *testing.T) {
-	dir := t.TempDir()
+	dir := socketDir(t)
 	path := filepath.Join(dir, "relay.sock")
 
 	fd, err := syscall.Socket(syscall.AF_UNIX, syscall.SOCK_STREAM, 0)
