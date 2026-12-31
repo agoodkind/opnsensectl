@@ -1,0 +1,3 @@
+[alias]
+format = "fmt --all -- --config imports_granularity=Item"
+lint = "clippy --locked --workspace --all-targets -- -D warnings"
