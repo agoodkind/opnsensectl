@@ -12,6 +12,17 @@ export PATH="/sbin:/bin:/usr/sbin:/usr/bin:/usr/local/sbin:/usr/local/bin"
 pidfile="/var/run/${name}.pid"
 required_files="/usr/local/etc/transport-guest.toml"
 command="/usr/sbin/daemon"
-command_args="-c -f -r -R 1 -S -T ${name} -P ${pidfile} -p /var/run/${name}.service.pid /usr/local/sbin/transport-guest --config ${required_files}"
+worker="/usr/local/sbin/transport-guest"
+command_args="-c -f -r -R 1 -S -T ${name} -P ${pidfile} -p /var/run/${name}.service.pid ${worker} --config ${required_files}"
+status_precmd="transport_guest_check_supervisor"
+stop_precmd="transport_guest_check_supervisor"
+
+transport_guest_check_supervisor()
+{
+    if [ -n "$rc_pid" ] && ! pgrep -P "$rc_pid" -x "${worker##*/}" >/dev/null; then
+        # The installer treats status 1 as an inactive service.
+        err 2 "Process $rc_pid does not supervise $worker."
+    fi
+}
 
 run_rc_command "$1"
