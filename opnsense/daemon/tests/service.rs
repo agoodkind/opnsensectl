@@ -15,26 +15,31 @@ fn upload(data: &[u8], target: upload::Target) -> Vec<UploadRequest> {
     let digest = Digest::from_bytes(data);
     let total_bytes = digest.total_bytes;
     let sha256 = digest.sha256_hex;
-    vec![
-        upload_request::Body::Start(Upload {
-            target: Some(target),
-            total_bytes,
-            sha256: sha256.clone(),
-            mode: 0o600,
-            resume_id: None,
-        }),
-        upload_request::Body::Chunk(Chunk {
-            offset: 0,
-            data: data.to_vec(),
-        }),
-        upload_request::Body::Finish(Receipt {
-            total_bytes,
-            sha256,
-        }),
-    ]
-    .into_iter()
-    .map(|body| UploadRequest { body: Some(body) })
-    .collect()
+    let chunks = data
+        .chunks(opnsense_core::transfer::CHUNK_SIZE)
+        .enumerate()
+        .map(|(index, data)| {
+            upload_request::Body::Chunk(Chunk {
+                offset: (index * opnsense_core::transfer::CHUNK_SIZE) as u64,
+                data: data.to_vec(),
+            })
+        });
+    let start = upload_request::Body::Start(Upload {
+        target: Some(target),
+        total_bytes,
+        sha256: sha256.clone(),
+        mode: 0o600,
+        resume_id: None,
+    });
+    let end = upload_request::Body::Finish(Receipt {
+        total_bytes,
+        sha256,
+    });
+    std::iter::once(start)
+        .chain(chunks)
+        .chain(std::iter::once(end))
+        .map(|body| UploadRequest { body: Some(body) })
+        .collect()
 }
 
 #[tokio::test]
@@ -62,7 +67,18 @@ async fn configuration_changes_and_failed_transfers_share_a_live_service() -> Re
     let daemon = Daemon::new(config.clone(), stop.clone())?;
     let listener = Listener::bind(&config.socket)?;
     let server = tokio::spawn(daemon.serve(listener));
+    let endpoint =
+        tonic::transport::Endpoint::from_shared(format!("unix://{}", config.socket.display()))?;
+    let mismatch = identity_service_client::IdentityServiceClient::new(endpoint.connect().await?)
+        .identify(IdentifyRequest {
+            protocol_major: opnsense_proto::PROTOCOL_MAJOR + 1,
+        })
+        .await
+        .unwrap_err();
+    assert_eq!(mismatch.code(), tonic::Code::FailedPrecondition);
+    assert!(mismatch.message().contains("protocol"));
     let client = Client::connect(&config.socket, Duration::from_secs(5)).await?;
+    verify_failures(&client, &config).await?;
     let mut transfers = client.transfers();
     let target = upload::Target::ConfigurationLabel("test".into());
     let blocked = upload::Target::File(config.configuration.display().to_string());
@@ -120,5 +136,46 @@ async fn configuration_changes_and_failed_transfers_share_a_live_service() -> Re
     server.await??;
     assert!(stop.is_cancelled());
     assert!(!config.socket.exists());
+    Ok(())
+}
+
+async fn verify_failures(client: &Client, config: &Config) -> Result<()> {
+    let original = fs::read(&config.configuration)?;
+    let mut data = String::from("<opnsense><data>");
+    let suffix = "</data></opnsense>";
+    data.push_str(&"x".repeat(155 * 1024 - data.len() - suffix.len()));
+    data.push_str(suffix);
+    let target = upload::Target::ConfigurationLabel("failure".into());
+    for disk in [false, true] {
+        let mut messages = upload(data.as_bytes(), target.clone());
+        if disk {
+            fs::write(&config.backup_dir, b"busy")?;
+        } else {
+            let Some(upload_request::Body::Chunk(chunk)) = messages[1].body.as_mut() else {
+                panic!("Missing payload")
+            };
+            chunk.data[0] ^= 1;
+        }
+        let mut stream = client
+            .transfers()
+            .upload(iter(messages))
+            .await?
+            .into_inner();
+        let error = loop {
+            match stream.message().await {
+                Ok(Some(_)) => continue,
+                Ok(None) => panic!("Invalid configuration upload completed"),
+                Err(error) => break error,
+            }
+        };
+        if disk {
+            assert!(error.message().contains("backup"), "{error}");
+            fs::remove_file(&config.backup_dir)?;
+        } else {
+            assert!(error.message().contains("digest"), "{error}");
+        }
+        assert!(!error.message().contains("reload"));
+        assert_eq!(fs::read(&config.configuration)?, original);
+    }
     Ok(())
 }

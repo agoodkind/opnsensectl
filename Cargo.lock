@@ -848,7 +848,9 @@ dependencies = [
  "tokio-stream",
  "tokio-util",
  "toml",
+ "transport-core",
  "transport-local",
+ "transport-serial",
 ]
 
 [[package]]
@@ -1220,12 +1222,16 @@ name = "serial-trials"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "opnsense-proto",
  "serde",
  "serde_json",
  "sha2",
  "tempfile",
  "tokio",
+ "tokio-stream",
  "toml",
+ "tonic",
+ "transport-core",
  "transport-local",
 ]
 

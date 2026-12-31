@@ -333,6 +333,41 @@ mod tests {
     }
 
     #[tokio::test(start_paused = true)]
+    async fn cancel_during_handshake_and_while_waiting_for_serial_input() -> io::Result<()> {
+        for is_host in [true, false] {
+            let (mut peer, device) = duplex(128);
+            let start = tokio::time::Instant::now();
+            let task = tokio::spawn(async move {
+                if is_host {
+                    host(device, |_| async {
+                        panic!("Host accepted an incomplete handshake")
+                    })
+                    .await
+                } else {
+                    guest(device, |mut stream| async move {
+                        let _byte = stream.read_u8().await?;
+                        panic!("Unexpected data while idle");
+                    })
+                    .await
+                }
+            });
+            let mut packet = marker(SessionId::from_bytes(READY));
+            peer.read_exact(&mut packet).await?;
+            if !is_host {
+                let session = marker(SessionId::from_bytes([1; 16]));
+                peer.write_all(&session).await?;
+                peer.read_exact(&mut packet).await?;
+                assert_eq!(packet, session);
+            }
+            task.abort();
+            assert!(task.await.unwrap_err().is_cancelled());
+            assert_eq!(peer.read(&mut packet).await?, 0);
+            assert_eq!(start.elapsed(), Duration::ZERO);
+        }
+        Ok(())
+    }
+
+    #[tokio::test(start_paused = true)]
     async fn replace_partial_sessions_on_one_device() -> io::Result<()> {
         let (mut peer, device) = duplex(256);
         let count = Arc::new(AtomicUsize::new(0));
