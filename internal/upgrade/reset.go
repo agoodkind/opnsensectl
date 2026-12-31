@@ -12,6 +12,10 @@ import (
 	"sort"
 )
 
+var errValidatedReset = errors.New(
+	"upgrade passed validation. Run opnsensectl upgrade commit to finish it",
+)
+
 // ResetOptions controls one invocation of Reset. VMID is required;
 // StateDir defaults to DefaultStateDir when empty; DeployID is
 // optional and, when empty, is inferred from the most recently
@@ -54,18 +58,10 @@ type Plan struct {
 	NothingToDo bool
 }
 
-// Reset builds a Plan describing what cleanup ResetExecute would
-// perform on the given VM. It does not mutate anything. The function
-// reads state.json (best effort), enumerates pre-upgrade-* snapshots
-// via the Snapshotter, and validates that the recorded baseline still
-// exists on the VM. The constraints encoded here match the operator-
-// facing contract: on a clean VM with no state and no snapshots the
-// returned Plan has NothingToDo=true; if an unfinished cycle names a
-// baseline absent from the VM, Reset returns an error and the operator
-// must investigate manually. A committed cycle names no rollback
-// target, so its released baseline is swept like any other orphan and
-// its absence is the expected result of commit. A committed cycle whose
-// VM holds no upgrade snapshot returns NothingToDo=true.
+// Reset plans cleanup without changing the VM or its upgrade record.
+// It refuses to undo an upgrade that passed validation and awaits commit.
+// Recovery from an interrupted upgrade requires the recorded baseline.
+// After commit, reset can clean up remaining snapshots without a rollback.
 func Reset(ctx context.Context, deps Deps, opts ResetOptions) (Plan, error) {
 	if opts.VMID == "" {
 		err := errors.New("upgrade.Reset: VMID is required")
@@ -89,6 +85,12 @@ func Reset(ctx context.Context, deps Deps, opts ResetOptions) (Plan, error) {
 	stateExists, st, statePath, err := loadResetState(ctx, stateDir, opts.VMID)
 	if err != nil {
 		return Plan{}, err
+	}
+
+	if st.Phase == PhaseValidatedPass {
+		slog.ErrorContext(ctx, "upgrade reset refused", "vmid", opts.VMID, "err", errValidatedReset)
+
+		return Plan{}, errValidatedReset
 	}
 
 	resolvedDeployID := opts.DeployID
@@ -120,14 +122,6 @@ func Reset(ctx context.Context, deps Deps, opts ResetOptions) (Plan, error) {
 		}
 	}
 
-	// Reset abandons an in-flight cycle and returns the guest to its
-	// baseline. A committed cycle is finished rather than in flight,
-	// so its baseline is released rather than pending. Reset must not
-	// roll the guest back onto that baseline, and must not refuse when
-	// commit already deleted it.
-	//
-	// This condition covers PhaseCommitted only. On PhaseValidatedPass
-	// reset still plans a rollback that [rollbackAllowedFrom] refuses.
 	rollbackTarget, err := resetRollbackTarget(ctx, opts, stateExists, st, names)
 	if err != nil {
 		return Plan{}, err
