@@ -1,4 +1,6 @@
 //! Select a verified worker executable with one durable deployment record.
+#[cfg(feature = "vm-validation")]
+mod barrier;
 mod files;
 
 use anyhow::Context;

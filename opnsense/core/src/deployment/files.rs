@@ -24,7 +24,7 @@ fn now() -> Result<u64> {
     Ok(SystemTime::now().duration_since(UNIX_EPOCH)?.as_secs())
 }
 
-fn regular(path: &Path) -> io::Result<File> {
+pub(super) fn regular(path: &Path) -> io::Result<File> {
     let file = OpenOptions::new()
         .read(true)
         .custom_flags((OFlags::NOFOLLOW | OFlags::NONBLOCK).bits() as i32)
@@ -139,8 +139,12 @@ impl Repository for Releases {
     }
 
     fn write(&self, record: &Record) -> Result<()> {
+        #[cfg(feature = "vm-validation")]
+        super::barrier::pause(&self.state, &self.binaries, "before", record.health.label())?;
         let bytes = serde_json::to_vec(record)?;
         atomic_write(&self.state.join("selection.json"), &bytes, 0o600)?;
+        #[cfg(feature = "vm-validation")]
+        super::barrier::pause(&self.state, &self.binaries, "after", record.health.label())?;
         Ok(())
     }
 
@@ -159,6 +163,8 @@ impl Repository for Releases {
     }
 
     fn install(&self, path: &Path, expected: &str) -> Result<()> {
+        #[cfg(feature = "vm-validation")]
+        super::barrier::pause(&self.state, &self.binaries, "before", "install")?;
         validate_digest(expected)?;
         let mut bytes = Vec::new();
         regular(path)?.read_to_end(&mut bytes)?;
@@ -167,6 +173,8 @@ impl Repository for Releases {
             "Staged worker does not match the requested digest"
         );
         atomic_write(&self.binaries.join(expected), &bytes, 0o500)?;
+        #[cfg(feature = "vm-validation")]
+        super::barrier::pause(&self.state, &self.binaries, "after", "install")?;
         Ok(())
     }
 }

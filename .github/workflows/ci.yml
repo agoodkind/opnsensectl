@@ -35,6 +35,8 @@ jobs:
       - run: cargo test --locked --workspace -- --nocapture
       - run: cargo clippy --locked -p serial-trials --all-targets --features management-cases -- -D warnings
       - run: cargo test --locked -p serial-trials --features management-cases
+      - run: cargo clippy --locked -p opnsense-core -p opnsensed --all-targets --target x86_64-unknown-freebsd --features opnsense-core/vm-validation -- -D warnings
+      - run: cargo test --locked -p opnsense-core --features vm-validation
 
   package:
     uses: ./.github/workflows/package.yml

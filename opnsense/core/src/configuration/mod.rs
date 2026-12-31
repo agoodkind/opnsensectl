@@ -148,7 +148,13 @@ impl ConfigStore {
     pub fn backup_while_active(&self, label: &str, cancelled: impl Fn() -> bool) -> Result<Backup> {
         let _directory = self.lock()?;
         check_cancelled(&cancelled)?;
-        self.snapshot(&self.read()?.bytes, label, cancelled)
+        self.snapshot(
+            &self.read()?.bytes,
+            label,
+            cancelled,
+            #[cfg(feature = "vm-validation")]
+            true,
+        )
     }
 
     pub fn replace(
@@ -205,7 +211,13 @@ impl ConfigStore {
         })
     }
 
-    fn snapshot(&self, bytes: &[u8], label: &str, cancelled: impl Fn() -> bool) -> Result<Backup> {
+    fn snapshot(
+        &self,
+        bytes: &[u8],
+        label: &str,
+        cancelled: impl Fn() -> bool,
+        #[cfg(feature = "vm-validation")] standalone: bool,
+    ) -> Result<Backup> {
         fs::create_dir_all(&self.backup_dir).context("Cannot create the backup directory.")?;
         let timestamp = DateTime::<Utc>::from((self.now)());
         let mut stem = timestamp.format("%Y%m%d-%H%M%S").to_string();
@@ -221,6 +233,10 @@ impl ConfigStore {
         self.write_xml(&path, |mut pending, target| {
             for chunk in bytes.chunks(CHUNK_SIZE) {
                 pending.file.write_all(chunk)?;
+                #[cfg(feature = "vm-validation")]
+                if standalone {
+                    self.observe_cancellation("backup", &pending, &cancelled)?;
+                }
                 check_cancelled(&cancelled)?;
             }
             pending.publish(target, 0o600)?;
@@ -244,13 +260,21 @@ impl ConfigStore {
         validate(bytes)?;
         check_cancelled(&cancelled)?;
         // An edit must finish its recovery copy even if the client disconnects.
-        let backup = self.snapshot(&current.bytes, label, || false)?;
+        let backup = self.snapshot(
+            &current.bytes,
+            label,
+            || false,
+            #[cfg(feature = "vm-validation")]
+            false,
+        )?;
         check_cancelled(&cancelled)?;
 
         self.write_xml(&self.path, |mut pending, target| {
             for chunk in bytes.chunks(CHUNK_SIZE) {
                 (self.write)(&mut pending.file, chunk)
                     .context("Cannot write the configuration.")?;
+                #[cfg(feature = "vm-validation")]
+                self.observe_cancellation("edit", &pending, &cancelled)?;
                 check_cancelled(&cancelled)?;
             }
             let metadata = pending.file.metadata()?;
