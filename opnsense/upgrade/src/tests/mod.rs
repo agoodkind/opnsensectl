@@ -1,6 +1,5 @@
 use std::collections::BTreeMap;
 use std::future::pending;
-use std::net::IpAddr;
 use std::time::Duration;
 use std::time::SystemTime;
 use std::time::UNIX_EPOCH;
@@ -61,6 +60,7 @@ struct Router {
     reconnects: usize,
     offline: usize,
     probes: usize,
+    target_interface: Option<&'static str>,
 }
 
 impl Router {
@@ -180,6 +180,23 @@ impl Guest for Router {
                 self.probes += 1;
                 String::new()
             }
+            ("/sbin/route", ["-n", "get", "-inet" | "-inet6", destination]) => {
+                let interface = if *destination == "default" {
+                    "vtnet1"
+                } else {
+                    self.target_interface.unwrap_or("vtnet1")
+                };
+                format!("  interface: {interface}\n")
+            }
+            ("/sbin/ping" | "/sbin/ping6", ["-n", "-c", "1", "-t", "5", target]) => {
+                let check = if target.contains(':') {
+                    "egress_ipv6"
+                } else {
+                    "egress_ipv4"
+                };
+                status = i32::from(self.fail == check);
+                String::new()
+            }
             ("/bin/hostname", []) => "router".to_owned(),
             _ => panic!("Unexpected serial command {command} {args:?}"),
         };
@@ -289,17 +306,6 @@ impl Host for Hypervisor {
         self.record(vmid, "start")?;
         self.running = true;
         Ok(())
-    }
-
-    async fn ping(&mut self, target: IpAddr) -> Result<()> {
-        self.record(
-            VMID,
-            if target.is_ipv4() {
-                "egress_ipv4"
-            } else {
-                "egress_ipv6"
-            },
-        )
     }
 }
 

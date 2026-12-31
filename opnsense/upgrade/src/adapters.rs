@@ -1,9 +1,7 @@
-use std::net::IpAddr;
 use std::time::Duration;
 use std::time::SystemTime;
 
 use anyhow::Result;
-use anyhow::ensure;
 
 use crate::Machine;
 use crate::Snapshot;
@@ -19,11 +17,14 @@ pub struct Output {
 
 impl Output {
     pub(crate) fn success(self, command: &str) -> Result<Vec<u8>> {
-        ensure!(
-            self.exit_code == 0,
-            "{command} exited with status {}.",
-            self.exit_code
-        );
+        if self.exit_code != 0 {
+            let detail = String::from_utf8_lossy(&self.stderr);
+            let detail = detail.trim();
+            if detail.is_empty() {
+                anyhow::bail!("{command} exited with status {}.", self.exit_code);
+            }
+            anyhow::bail!("{command} exited with status {}. {detail}", self.exit_code);
+        }
         Ok(self.stdout)
     }
 }
@@ -50,7 +51,6 @@ pub trait Host {
     fn rollback(&mut self, vmid: u32, name: &str) -> impl Future<Output = Result<()>>;
     fn running(&mut self, vmid: u32) -> impl Future<Output = Result<bool>>;
     fn start(&mut self, vmid: u32) -> impl Future<Output = Result<()>>;
-    fn ping(&mut self, target: IpAddr) -> impl Future<Output = Result<()>>;
 }
 
 pub trait Clock {
@@ -91,5 +91,26 @@ impl Observer for () {
 
     async fn notify(&mut self, _: &Event) -> Result<()> {
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Output;
+
+    #[test]
+    fn guest_command_error_includes_the_loader_diagnostic() {
+        let reply = Output {
+            exit_code: 1,
+            stderr: b"ld-elf.so.1: version PCRE2_10.47 required by libyang.so.2 is missing\n"
+                .to_vec(),
+            ..Output::default()
+        };
+        let error = reply.success("/usr/local/bin/vtysh").unwrap_err();
+        assert!(
+            error
+                .to_string()
+                .contains("PCRE2_10.47 required by libyang.so.2")
+        );
     }
 }

@@ -4,7 +4,6 @@ mod task;
 mod tests;
 
 use std::fs;
-use std::net::IpAddr;
 use std::path::Path;
 use std::process::Stdio;
 use std::time::Duration;
@@ -198,20 +197,6 @@ impl Host for Proxmox {
                 &self.commands.qm,
                 &["start", &id(vmid)?],
                 Duration::from_secs(60),
-                false,
-            )
-            .await?;
-        Ok(())
-    }
-
-    async fn ping(&mut self, target: IpAddr) -> Result<()> {
-        let family = if target.is_ipv4() { "-4" } else { "-6" };
-        self.commands
-            .runner
-            .run(
-                "/usr/bin/ping",
-                &[family, "-c", "2", "-W", "3", &target.to_string()],
-                Duration::from_secs(20),
                 false,
             )
             .await?;

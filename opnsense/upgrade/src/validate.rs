@@ -81,8 +81,9 @@ impl<G: Guest, H: Host, O: Observer, C: Clock> Engine<G, H, O, C> {
             "Resolve the network hardware mismatch before validating the upgrade."
         );
         let dir = self.store.root.join(&state.deploy_id);
+        let daemon = daemon_checks(&mut self.guest).await;
         let mut checks = self.egress().await;
-        checks.extend(daemon_checks(&mut self.guest).await);
+        checks.extend(daemon);
         if state.phase == Phase::Executed {
             let plan: Plan = read_json(&dir.join("firmware.plan.json"))?;
             if !plan.dry_run && plan.pending() {
@@ -149,13 +150,17 @@ impl<G: Guest, H: Host, O: Observer, C: Clock> Engine<G, H, O, C> {
                     continue;
                 }
                 let deadline = end.min(Instant::now() + Duration::from_secs(20));
-                let result = timeout_at(deadline, self.host.ping(*target))
-                    .await
-                    .with_context(|| format!("The ping to {target} timed out."))
-                    .and_then(|result| {
-                        result.with_context(|| format!("The ping to {target} failed."))
-                    })
-                    .map(|()| format!("{target} answered a ping from the host."));
+                let result = timeout_at(
+                    deadline,
+                    guest_ping(
+                        &mut self.guest,
+                        *target,
+                        self.options.egress_interface.as_deref(),
+                    ),
+                )
+                .await
+                .with_context(|| format!("The router probe to {target} timed out."))
+                .and_then(|result| result);
                 checks[index] = Check::new(checks[index].name, result);
             }
             if checks.iter().all(|check| check.pass) || Instant::now() >= end {
@@ -165,6 +170,60 @@ impl<G: Guest, H: Host, O: Observer, C: Clock> Engine<G, H, O, C> {
         }
         Vec::from(checks)
     }
+}
+
+async fn guest_ping<G: Guest>(
+    guest: &mut G,
+    target: IpAddr,
+    expected_interface: Option<&str>,
+) -> Result<String> {
+    let target_address = target.to_string();
+    let (family, ping) = if target.is_ipv4() {
+        ("-inet", "/sbin/ping")
+    } else {
+        ("-inet6", "/sbin/ping6")
+    };
+    let mut commands = Commands {
+        guest,
+        limit: Duration::from_secs(10),
+        log: None,
+    };
+    let expected = match expected_interface {
+        Some(interface) => interface.to_owned(),
+        None => route_interface(&mut commands, family, "default").await?,
+    };
+    let actual = route_interface(&mut commands, family, &target_address).await?;
+    ensure!(
+        actual == expected,
+        "The router uses {actual} to reach {target}. Expected {expected}."
+    );
+    commands
+        .output(ping, &["-n", "-c", "1", "-t", "5", &target_address])
+        .await
+        .with_context(|| format!("The router ping to {target} over {actual} failed."))?;
+    Ok(format!(
+        "{target} answered a ping from the router over {actual}."
+    ))
+}
+
+async fn route_interface<G: Guest>(
+    commands: &mut Commands<'_, G>,
+    family: &str,
+    destination: &str,
+) -> Result<String> {
+    let route = commands
+        .value("/sbin/route", &["-n", "get", family, destination])
+        .await
+        .with_context(|| format!("Cannot read the router's {family} route to {destination}."))?;
+    route
+        .lines()
+        .find_map(|line| line.trim().strip_prefix("interface:"))
+        .map(str::trim)
+        .filter(|interface| !interface.is_empty())
+        .map(str::to_owned)
+        .with_context(|| {
+            format!("The router's route to {destination} did not report an interface.")
+        })
 }
 
 async fn daemon_checks<G: Guest>(guest: &mut G) -> [Check; 2] {
