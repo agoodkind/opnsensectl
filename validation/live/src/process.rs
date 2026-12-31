@@ -13,7 +13,11 @@ use std::process::ExitStatus;
 use std::process::Output;
 use std::process::Stdio;
 
-pub const CONFIG_PATH: &str = "/etc/opnsensectl/config.toml";
+pub const CONFIG_PATH: &str = if cfg!(feature = "rust-services") {
+    "/etc/opnsensectl/162.toml"
+} else {
+    "/etc/opnsensectl/config.toml"
+};
 pub const CLI: &str = "/usr/local/bin/opnsensectl";
 pub const HOSTNAME: &[&str] = &[CLI, "exec", "/bin/hostname"];
 pub const CONFIG: &[&str] = &[CLI, "config", "read"];
@@ -28,7 +32,11 @@ pub const AGENT: &[&str] = &[
     "--",
     "/usr/bin/pgrep",
     "-F",
-    "/var/run/mwan_opnsense.child.pid",
+    if cfg!(feature = "rust-services") {
+        "/var/run/opnsensed.child.pid"
+    } else {
+        "/var/run/mwan_opnsense.child.pid"
+    },
 ];
 
 pub fn private_file(path: &Path) -> Result<File> {
@@ -128,9 +136,10 @@ pub struct Client {
 }
 
 impl Client {
-    pub fn start(command: &[&str], log: &Path) -> Result<Self> {
+    pub fn start(command: &[&str], log: &Path, config: &Path) -> Result<Self> {
         let file = private_file(log)?;
         let child = timed(300, command)
+            .env("OPNSENSECTL_CONFIG", config)
             .stdout(file.try_clone()?)
             .stderr(file)
             .spawn()

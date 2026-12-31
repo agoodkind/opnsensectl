@@ -18,10 +18,34 @@ pub struct Upload {
 }
 
 #[derive(Deserialize)]
+struct Destination {
+    path: PathBuf,
+}
+
+#[derive(Deserialize)]
+struct Identity {
+    device: u64,
+    inode: u64,
+}
+
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum DestinationRecord {
+    Go {
+        path: PathBuf,
+        temp_path: PathBuf,
+    },
+    Rust {
+        spec: Destination,
+        identity: Identity,
+    },
+}
+
+#[derive(Deserialize)]
 struct Resume {
     transfer_id: String,
-    path: PathBuf,
-    temp_path: PathBuf,
+    #[serde(flatten)]
+    destination: DestinationRecord,
     committed_offset: u64,
 }
 
@@ -84,8 +108,22 @@ fn inspect(dir: &Path, states: &Path, key: u64, action: Operation) -> Result<Upl
             "Expected a regular resume record"
         );
         let saved: Resume = serde_json::from_slice(&fs::read(&state)?)?;
+        let matches = match saved.destination {
+            DestinationRecord::Go {
+                path: destination,
+                temp_path,
+            } => destination == target && temp_path == path,
+            DestinationRecord::Rust { spec, identity } => {
+                use std::os::unix::fs::MetadataExt;
+                let metadata = fs::symlink_metadata(&path)?;
+                spec.path == target
+                    && metadata.dev() == identity.device
+                    && metadata.ino() == identity.inode
+                    && metadata.nlink() == 1
+            }
+        };
         ensure!(
-            saved.path == target && saved.temp_path == path && saved.transfer_id == id,
+            matches && saved.transfer_id == id,
             "Resume record does not match trial {key}"
         );
         ensure!(
@@ -105,7 +143,11 @@ fn inspect(dir: &Path, states: &Path, key: u64, action: Operation) -> Result<Upl
 pub fn upload(key: u64, action: Operation) -> Result<Upload> {
     inspect(
         Path::new("/tmp"),
-        Path::new("/var/lib/mwan/transfers"),
+        Path::new(if cfg!(feature = "rust-services") {
+            "/var/db/opnsensed/transfers"
+        } else {
+            "/var/lib/mwan/transfers"
+        }),
         key,
         action,
     )
@@ -149,6 +191,27 @@ pub fn kernel_symbols() -> Result<String> {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn retirement_checks_rust_upload_identity() -> Result<()> {
+        use std::os::unix::fs::MetadataExt;
+        let directory = tempfile::tempdir()?;
+        let dir = directory.path();
+        let id = "b".repeat(32);
+        let path = dir.join(format!(".oss162-trial-1.upload.{id}"));
+        let record = dir.join(format!("{id}.json"));
+        fs::write(&path, b"bytes")?;
+        let meta = fs::metadata(&path)?;
+        let state = json!({"transfer_id":id,"spec":{"path":dir.join("oss162-trial-1")},
+            "identity":{"device":meta.dev(),"inode":meta.ino()},"committed_offset":4});
+        fs::write(&record, state.to_string())?;
+        let expected = inspect(dir, dir, 1, Operation::Inspect)?;
+        fs::rename(&path, dir.join("original"))?;
+        fs::write(&path, b"other")?;
+        assert!(inspect(dir, dir, 1, Operation::Retire(expected)).is_err());
+        assert_eq!(fs::read(path)?, b"other");
+        Ok(())
+    }
 
     #[test]
     fn cleanup_requires_matching_metadata_and_preserves_other_files() -> Result<()> {

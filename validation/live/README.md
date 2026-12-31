@@ -4,36 +4,44 @@ A Proxmox host sends files and commands to an OPNsense router over one virtual s
 
 Measure how soon OPNsense can execute commands after a Proxmox service stops. A host bridge connects local clients to a virtual serial port. A second service called a drainer reads guest output even when a client stops reading. Each trial restarts or kills one of those services or restarts the pair. An interruption can freeze OPNsense. Use only a disposable Proxmox virtual machine (VM) with a separate OPNsense VM inside it.
 
-## Prepare a router for one build
+## Prepare the Go baseline
 
 1. For a first installation, [create an isolated router test guest](../provision.md). For an existing test guest, save previous results outside Proxmox. Restoring a snapshot discards subsequent disk changes. Restore the OPNsense disk snapshot called `comparison` before installing a different build.
 2. On Proxmox, install the Linux executable as `/usr/local/bin/opnsensectl`. Run `sudo opnsensectl install`. Create `/etc/opnsensectl` and install [host.toml](host.toml) as `/etc/opnsensectl/config.toml` with root ownership and mode `0600`. Run `sudo systemctl daemon-reload` and `sudo systemctl start mwan-opnsense-drain mwan-opnsense-host`.
 3. On OPNsense, install the matching FreeBSD executable as `/usr/local/sbin/mwan-opnsense`. Run `/usr/local/sbin/mwan-opnsense install`. In `/usr/local/etc/opnsensectl.conf`, set `serial_path` to `"/dev/vtcon/io.goodkind.mwan-opnsense.0"`. Run `service mwan_opnsense start`.
 4. On Proxmox, run `sudo opnsensectl daemon version`. Confirm that OPNsense reports the intended build.
 
-## Build and run the experiment
+## Install Rust services for comparison
+
+1. Save complete Go results outside Proxmox. Stop both Go services on Proxmox. Restoring a snapshot discards subsequent changes to OPNsense. Restore the comparison snapshot and start VM 162.
+2. Set `FREEBSD_SYSROOT` to an extracted FreeBSD amd64 base system. Set `CARGO_TARGET_DIR` to an absolute build directory. Install the protobuf compiler and run `cargo run --locked -p opnsense-package` from the repository root.
+3. On Proxmox, extract the Linux archive and run `sudo ./opnsensectl install 162 /var/run/qemu-server/162.mwanrpc`. This command creates a separate client configuration for VM 162 and preserves existing settings.
+4. Inside OPNsense, extract the FreeBSD archive and run `./opnsensed install` as root. A service called `transport-guest` reads the virtual serial port. A separate daemon called `opnsensed` accepts management requests on a private Unix socket.
+5. On Proxmox, run `sudo opnsensectl --config /etc/opnsensectl/162.toml daemon version`. Compare the reported digest with the SHA-256 digest of `opnsensed` from the FreeBSD archive.
+
+## Build and run interruption experiments
 
 1. From the repository root, run `cargo format --check`, `cargo lint` and `cargo test --locked --workspace`. Rustup installs the pinned compiler and tools.
-2. On an amd64 Linux build machine, run `cargo build --locked --release --bin serial-trials`. On an amd64 FreeBSD build machine, run `cargo build --locked --release --bin serial-guest`. Copy each executable from `target/release` into one directory on the disposable Proxmox host.
-3. In that directory on Proxmox, run `sudo ./serial-trials prepare ./serial-guest` once. Rust checks host identity and serial access before installing a FreeBSD helper. It transfers 64 MiB and 256 MiB files in each direction and compares lengths and SHA-256 digests. For later builds, `prepare` reuses verified inputs from Proxmox.
+2. Build a Linux program called `serial-trials` to interrupt services and measure recovery. On amd64 Linux, run `cargo build --locked --release --bin serial-trials`. Build a FreeBSD helper called `serial-guest` to inspect uploads and serial port ownership. On amd64 FreeBSD, run `cargo build --locked --release --bin serial-guest`. For a Rust comparison, add `--features rust-services` to both commands. Copy both executables into one directory on Proxmox.
+3. In that directory, run `sudo ./serial-trials prepare ./serial-guest`. To reuse files from a previous experiment, append an absolute directory containing `64.bin` and `256.bin`. Before testing, `serial-trials` checks VM identity, uploads both files to OPNsense and downloads them to Proxmox. Each copy must match its original size and SHA-256 digest.
 4. Run `sudo ./serial-trials run /var/lib/oss162/series 1 562` in a persistent terminal on Proxmox. Supply a new results directory. Keep OPNsense running between trials.
 5. Run `sudo ./serial-trials summary /var/lib/oss162/series`. An exit status of 1 flags missing trials, rejected starts, failed trials, slow recovery or failures after a successful reply.
-6. Save the results outside Proxmox before restoring a snapshot. Keep register dumps and service logs private.
+6. Save results outside Proxmox before restoring a snapshot. Keep register dumps and service logs private.
 
 ## Investigate an interruption
 
-1. Find the trial number and attempt number in the results directory. For example, `93-1` identifies the first attempt at trial 93. Compare `progress` with the interruption threshold. For uploads, Rust measures bytes in a temporary file on OPNsense. For downloads, Rust measures bytes on Proxmox.
-2. For command output or configuration reads, check how many bytes the Proxmox bridge wrote. This count includes protocol traffic. Check all 16 clients during a configuration read. At least one client must fail after interruption.
+1. Find the trial number and attempt number in the results directory. For example, `93-1` identifies the first attempt at trial 93. Compare `progress` with the interruption threshold. For uploads, Rust measures bytes in a temporary file on OPNsense. For downloads, Rust measures the growing file on Proxmox. `opnsensectl` writes a temporary file on Proxmox until it verifies the entire download.
+2. For command output or configuration reads, compare bytes transferred before interruption. For Go, `serial-trials` reads the Linux process write counter for the Proxmox bridge. For Rust, `serial-trials` counts reply bytes delivered to workload clients through a private Unix socket. Both measurements include protocol traffic. Check all 16 clients during a configuration read. At least one client must fail after interruption.
 3. Use `trigger` to compare command results with the Proxmox journal. Rust records this Unix timestamp immediately before asking systemd to interrupt a service. Rust measures recovery with a separate clock that ignores changes to wall time.
 4. Compare `first_reply` with `recovery`. After 50 consecutive hostname commands succeed, Rust checks the size and digest of a fresh configuration read against its initial measurement. If the values match, Rust counts recovery from the first success in that sequence. A failure during this sequence starts a new count. Check `failed_followups` for a workload that failed on its first attempt after 51 successful replies in that run. Rust keeps the earlier timing measurement and reports the failed attempt separately.
-5. Check whether QEMU Guest Agent could still find the OPNsense daemon when serial commands failed. Compare guest CPU samples with the service journal. A brief pause in kernel code does not establish a permanent freeze.
+5. Check whether QEMU Guest Agent could still find the OPNsense daemon when serial commands failed. Compare CPU samples from OPNsense with systemd logs on Proxmox. A brief pause in kernel code does not establish a permanent freeze.
 6. After a drainer restart, confirm that systemd retained the open serial connection and that the new drainer reused it.
 7. For an interrupted upload, compare the temporary file size with the number of bytes OPNsense recorded for resumption. Rust saves those measurements before asking OPNsense to remove matching temporary data. If the destination already exists or the upload changed, investigate before removing anything.
 
 ## Resume after a failure
 
 1. Inspect the failure and preserve every attempt. Rust retries only when a workload ends or misses its threshold before interruption and a new hostname command succeeds.
-2. Restore command access and verify the running build. Read `first_missing` from the report. A recorded outage counts as a completed trial even when the runner stops.
+2. Restore command access and verify the running build. Read `first_missing` from the report. A recorded outage counts as a completed trial even when `serial-trials` stops.
 3. Start a new directory at the first missing trial. For example, if trial 93 recorded an outage, run `sudo ./serial-trials run /var/lib/oss162/continuation 94 562`.
 4. Combine ranges from one build with `sudo ./serial-trials summary /var/lib/oss162/series /var/lib/oss162/continuation`. Rust rejects duplicate trial numbers.
 
@@ -42,7 +50,7 @@ Measure how soon OPNsense can execute commands after a Proxmox service stops. A 
 Stopping the OPNsense management service interrupts serial commands. Run this check separately from the 562 transfer and command interruptions. Keep the independent console available for recovery.
 
 1. On the prepared Proxmox host, run `sudo ./serial-trials cycle /var/lib/oss162/restarts 3`. Use a new results directory. A count of 3 requests three complete stops and starts.
-2. Check the ownership records before shutdown, after shutdown and after startup. Rust verifies the worker's parent and the process using each serial port. If another reader still has the management port open after shutdown, Rust refuses to start a second reader.
+2. Check the ownership records before shutdown, after shutdown and after startup. `serial-guest` verifies which process started the serial reader and which process uses each port. If another reader still has the management port open after shutdown, Rust refuses to start a second reader.
 3. Confirm that a new worker answered a hostname request and reported the original build. QEMU Guest Agent must keep its independent port through every cycle.
 4. If a cycle fails, inspect its ownership records before restarting anything. Restore command access from the OPNsense console if the management service stopped.
 
@@ -51,7 +59,7 @@ Stopping the OPNsense management service interrupts serial commands. Run this ch
 Only run a control on a disposable router after saving the protected results. A control interrupts a download without preserving the serial connection. OPNsense can stop responding and require a VM reset.
 
 1. Verify a recent disk snapshot and independent console access. Use the prepared Proxmox host and its dedicated router.
-2. Compare against a protected download in trials 191 through 220. Proxmox terminates the drainer after receiving at least 64 MiB of a 256 MiB file.
+2. Compare against a protected download in trials 191 through 220. Proxmox terminates its drainer service after receiving at least 64 MiB of a 256 MiB file.
 3. For a separate control, use a disposable drainer with systemd descriptor storage disabled. Run `sudo ./serial-trials control /var/lib/oss162/control`. Rust checks that systemd has zero storage capacity and does not retain a connection. Rust does not change systemd settings.
-4. Inspect the service journal for a new connection. Check for repeated kernel polling and lock waits on separate virtual CPUs. Confirm guest agent failure and continued loss of serial commands before checking the console.
+4. Inspect systemd logs for a new connection to QEMU. Check for repeated kernel polling and lock waits on separate virtual CPUs. Confirm guest agent failure and continued loss of serial commands before checking the console.
 5. Preserve control results separately. Restore the protected drainer settings and verify a working serial connection before resuming normal trials. Rust rejects control directories in a protected report.

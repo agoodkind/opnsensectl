@@ -1,6 +1,8 @@
 pub mod experiment;
 pub mod guest;
 pub mod lifecycle;
+#[cfg(feature = "rust-services")]
+mod meter;
 pub mod monitor;
 pub mod ownership;
 mod process;

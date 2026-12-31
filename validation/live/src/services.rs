@@ -7,8 +7,16 @@ use anyhow::ensure;
 use serde::Serialize;
 use std::fs;
 
-pub const BRIDGE: &str = "mwan-opnsense-host.service";
-pub const DRAIN: &str = "mwan-opnsense-drain.service";
+pub const BRIDGE: &str = if cfg!(feature = "rust-services") {
+    "transport-host@162.service"
+} else {
+    "mwan-opnsense-host.service"
+};
+pub const DRAIN: &str = if cfg!(feature = "rust-services") {
+    "transport-drain@162.service"
+} else {
+    "mwan-opnsense-drain.service"
+};
 
 pub fn command(action: Action) -> Vec<&'static str> {
     let restart = |unit| vec!["systemctl", "restart", unit];
@@ -108,6 +116,7 @@ fn counter(pid: u32, file: &str, key: &str) -> Result<u64> {
     Ok(value.parse()?)
 }
 
+#[cfg(not(feature = "rust-services"))]
 pub fn written(pid: u32) -> Result<u64> {
     counter(pid, "io", "wchar:")
 }

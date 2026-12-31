@@ -22,6 +22,17 @@ use std::path::Path;
 use std::time::Duration;
 use std::time::Instant;
 
+const SERVICE: &str = if cfg!(feature = "rust-services") {
+    "transport_guest"
+} else {
+    "mwan_opnsense"
+};
+const READER: &str = if cfg!(feature = "rust-services") {
+    "/usr/local/sbin/transport-guest"
+} else {
+    "/usr/local/sbin/mwan-opnsense.current"
+};
+
 trait Management {
     fn owners(&mut self) -> Result<Owners>;
     fn stop(&mut self) -> Result<()>;
@@ -39,10 +50,9 @@ fn running(ids: &Owners) -> Result<u32> {
         "A different process owns the supervisor PID"
     );
     ensure!(
-        matches!(
-            ids.executable.as_deref(),
-            Some("/usr/local/sbin/mwan-opnsense" | "/usr/local/sbin/mwan-opnsense.current")
-        ),
+        ids.executable.as_deref() == Some(READER)
+            || (!cfg!(feature = "rust-services")
+                && ids.executable.as_deref() == Some("/usr/local/sbin/mwan-opnsense")),
         "Unexpected management executable: {:?}",
         ids.executable
     );
@@ -116,13 +126,13 @@ impl Management for Router<'_> {
 
     fn stop(&mut self) -> Result<()> {
         self.record("stop requested", ())?;
-        let status = guest(&["/usr/sbin/service", "mwan_opnsense", "stop"])?;
+        let status = guest(&["/usr/sbin/service", SERVICE, "stop"])?;
         self.record("stop returned", status)
     }
 
     fn start(&mut self) -> Result<()> {
         self.record("start requested", ())?;
-        let status = guest(&["/usr/sbin/service", "mwan_opnsense", "start"])?;
+        let status = guest(&["/usr/sbin/service", SERVICE, "start"])?;
         self.record("start returned", status)
     }
 
@@ -141,7 +151,7 @@ impl Management for Router<'_> {
             );
             std::thread::sleep(Duration::from_millis(100));
         }
-        let version = host(&[CLI, "/usr/sbin/daemon", "version"])?;
+        let version = host(&[CLI, "daemon", "version"])?;
         ensure!(
             version == self.version,
             "A different daemon build answered after start"
@@ -155,7 +165,7 @@ pub fn cycles(dir: &Path, count: usize) -> Result<()> {
     let lab = Lab::open(Storage::Protected)?;
     setup::new_dir(dir)?;
     setup::verify_inputs(dir)?;
-    let version = host(&[CLI, "/usr/sbin/daemon", "version"])?;
+    let version = host(&[CLI, "daemon", "version"])?;
     ensure!(!version.trim().is_empty(), "Missing guest version");
     fs::write(dir.join("version"), &version)?;
     for number in 1..=count {
@@ -215,7 +225,7 @@ mod tests {
             worker,
             supervisor,
             parent: supervisor,
-            executable: worker.map(|_| "/usr/local/sbin/mwan-opnsense.current".into()),
+            executable: worker.map(|_| READER.into()),
             manager: worker.map(|_| "/usr/sbin/daemon".into()),
         }
     }

@@ -20,7 +20,10 @@ fn main() -> Result<ExitCode> {
                 return Ok(ExitCode::FAILURE);
             }
         }
-        [cmd, helper] if cmd == "prepare" => serial_trials::setup::prepare(helper)?,
+        [cmd, helper] if cmd == "prepare" => serial_trials::setup::prepare(helper, None)?,
+        [cmd, helper, inputs] if cmd == "prepare" => {
+            serial_trials::setup::prepare(helper, Some(Path::new(inputs)))?
+        }
         [cmd, dir, count] if cmd == "cycle" => {
             serial_trials::lifecycle::cycles(Path::new(dir), count.parse()?)?
         }
@@ -29,7 +32,7 @@ fn main() -> Result<ExitCode> {
             serial_trials::runner::run(Path::new(dir), first.parse()?, last.parse()?)?
         }
         _ => bail!(
-            "Use serial-trials create MEDIA PUBLIC_KEY SIGNATURE, prepare GUEST_BINARY, run DIR FIRST LAST, control DIR, cycle DIR COUNT or summary DIR ..."
+            "Use serial-trials create MEDIA PUBLIC_KEY SIGNATURE, prepare GUEST_BINARY [BASELINE_INPUTS], run DIR FIRST LAST, control DIR, cycle DIR COUNT or summary DIR ..."
         ),
     }
     Ok(ExitCode::SUCCESS)
