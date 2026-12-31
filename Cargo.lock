@@ -1234,6 +1234,7 @@ dependencies = [
  "tonic",
  "transport-core",
  "transport-local",
+ "transport-serial",
 ]
 
 [[package]]

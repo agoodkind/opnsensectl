@@ -20,9 +20,11 @@ use v1::upload_response::Body as Reply;
 
 mod lifecycle;
 mod streams;
+mod verification;
 
 pub use lifecycle::lifecycle;
 pub use streams::streams;
+pub use verification::verify;
 
 const SOCKET: &str = "/run/transport-host-162/opnsense.sock";
 const WAIT: Duration = Duration::from_secs(25);

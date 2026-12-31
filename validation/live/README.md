@@ -28,13 +28,33 @@ Measure how soon OPNsense can execute commands after a Proxmox service stops. A 
 5. Run `sudo ./serial-trials summary /var/lib/oss162/series`. An exit status of 1 flags missing trials, rejected starts, failed trials, slow recovery or failures after a successful reply.
 6. Save results outside Proxmox before restoring a snapshot. Keep register dumps and service logs private.
 
+## Verify individual failures on VM 162
+
+Use the isolated Proxmox host and keep the separate console available. These trials interrupt live connections and restart services. Run one trial at a time and give each attempt a new directory under `/var/lib/oss162`.
+
+1. Build the host harness with `cargo build --locked --release -p serial-trials --features management-cases --bin serial-trials`. Prepare the FreeBSD helper as in the paired experiment.
+2. Run `sudo ./serial-trials serial-evidence DIR CASE` for each of `B03`, `B04`, `11`, `12` and `79`. The receipt and handshake cases temporarily replace the host bridge. Check that the ordinary bridge answers a hostname request after each case.
+3. Run `sudo ./serial-trials verify DIR protocol` to compare incompatible and compatible requests against the running daemon.
+4. Prepare a verified active release, a previous release and a staged executable. Run `sudo ./serial-trials verify DIR expire`. The harness measures a live upload, replays the agent response with different JSON formatting, ages the incomplete transfer, and restarts the worker. It reverts the worker twice to check both release slots and restore the original selection.
+5. Run `sudo ./serial-trials outage DIR` to stop the host bridge for at least 180 seconds. The harness checks the guest agent independently throughout the outage and verifies a hostname command after restarting the bridge.
+
+## Interrupt a FreeBSD writer
+
+Build a separate guest worker with `cargo build --locked --release -p opnsensed --features opnsense-core/vm-validation` on amd64 FreeBSD. This build recognizes pause markers only in the two private test directories. Ordinary releases omit the marker code.
+
+1. Create separate directories for XML and deployment under `/tmp/oss162-validation` with owner-only access. Copy the validation executable into each as `opnsensed`. Use a private copy of the [FreeBSD profile](../../packaging/freebsd/opnsensed.toml) in each directory. Set the executable, control file, release directory, state directory, transfer directory, configuration and backups to paths inside that directory. Use `control.lock`, `releases`, `state`, `config.xml` and `backup` for their respective names. Allow reads and writes only under the test directory. Keep the management socket at its usual location.
+2. Stop the standard `opnsensed` service. Keep the guest transport and QEMU Guest Agent running.
+3. In the `xml` directory, create the backup directory and an OPNsense configuration with a top-level `name` of `before`, a WAN `gatewayv6` of `lab` and at least 64 KiB of padding in a separate XML element. Start the worker with the absolute test profile and record its PID in `worker.pid`. On Proxmox, run `sudo ./serial-trials xml-cancel DIR`. Verify the five cancellation reports and stop the test worker.
+4. In the `deployment` directory, save the test profile as `config.toml` and allow 180 seconds for health verification. Start with empty state and release directories. On Proxmox, run `sudo ./serial-trials deploy-evidence DIR POINT` once for each combination of `before` or `after` with `install`, `pending`, `trying` or `verified`. Separate the two parts with a hyphen, as in `after-install`. The harness starts its own supervisor and checks the selected and recovery executables after each interruption.
+5. Confirm that both test workers have exited. Restart the standard service and verify the original executable digest and a fresh hostname reply.
+
 ## Investigate an interruption
 
 1. Find the trial number and attempt number in the results directory. For example, `93-1` identifies the first attempt at trial 93. Compare `progress` with the interruption threshold. For uploads, Rust measures bytes in a temporary file on OPNsense. For downloads, Rust measures the growing file on Proxmox. `opnsensectl` writes a temporary file on Proxmox until it verifies the entire download.
 2. For command output or configuration reads, compare bytes transferred before interruption. For Go, `serial-trials` reads the Linux process write counter for the Proxmox bridge. For Rust, `serial-trials` counts reply bytes delivered to workload clients through a private Unix socket. Both measurements include protocol traffic. Check all 16 clients during a configuration read. At least one client must fail after interruption.
 3. Run `sudo ./serial-trials journal TRIAL_DIR` on Proxmox to read service events for one completed attempt. Use its `trigger` timestamp and measured duration to compare command results with those events. Rust records this Unix timestamp immediately before asking systemd to interrupt a service. Rust measures recovery with a separate clock that ignores changes to wall time.
 4. Compare `first_reply` with `recovery`. After 50 consecutive hostname commands succeed, Rust checks the size and digest of a fresh configuration read against its initial measurement. If the values match, Rust counts recovery from the first success in that sequence. A failure during this sequence starts a new count. Check `failed_followups` for a workload that failed on its first attempt after 51 successful replies in that run. Rust keeps the earlier timing measurement and reports the failed attempt separately.
-5. Check whether QEMU Guest Agent could still find the OPNsense daemon when serial commands failed. Compare CPU samples from OPNsense with systemd logs on Proxmox. A brief pause in kernel code does not establish a permanent freeze.
+5. Run `sudo ./serial-trials agent-status` on Proxmox. If the worker lookup fails, the harness pings QEMU Guest Agent independently. A responsive agent with a missing worker requires a service check. Compare the final CPU samples with the service journal before diagnosing a kernel stall.
 6. After a drainer restart, confirm that systemd retained the open serial connection and that the new drainer reused it.
 7. For an interrupted upload, compare the temporary file size with the number of bytes OPNsense recorded for resumption. Rust saves those measurements before asking OPNsense to remove matching temporary data. If the destination already exists or the upload changed, investigate before removing anything.
 

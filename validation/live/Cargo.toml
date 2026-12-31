@@ -10,12 +10,13 @@ workspace = true
 
 [features]
 rust-services = ["dep:tokio", "dep:transport-local"]
-management-cases = ["rust-services", "dep:opnsense-proto", "dep:tokio-stream", "dep:tonic", "dep:transport-core", "tokio/process"]
+management-cases = ["rust-services", "dep:opnsense-proto", "dep:tokio-stream", "dep:tonic", "dep:transport-core", "dep:transport-serial", "tokio/process"]
 
 [dependencies]
 anyhow = "1"
 opnsense-proto = { workspace = true, optional = true }
 transport-core = { workspace = true, optional = true }
+transport-serial = { workspace = true, optional = true }
 tokio-stream = { workspace = true, optional = true }
 tonic = { workspace = true, optional = true }
 serde = { version = "1", features = ["derive"] }
