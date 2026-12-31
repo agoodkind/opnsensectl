@@ -1,0 +1,5 @@
+bridge_socket = "/run/transport-drain-@VMID@/bridge.sock"
+
+[[services]]
+id = "opnsense"
+socket = "/run/transport-host-@VMID@/opnsense.sock"

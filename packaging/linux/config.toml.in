@@ -1,0 +1,4 @@
+vmid = @VMID@
+socket = "/run/transport-host-@VMID@/opnsense.sock"
+timeout_ms = 10000
+transfer_timeout_ms = 30000

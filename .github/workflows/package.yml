@@ -1,0 +1,41 @@
+name: Package Rust releases
+
+on:
+  workflow_call:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  package:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - run: sudo apt-get update
+      - run: sudo apt-get install --yes protobuf-compiler
+      - name: Download the FreeBSD 15.1 base system
+        working-directory: ${{ runner.temp }}
+        run: curl --fail --show-error --silent --location --retry 3 --output base.txz https://download.freebsd.org/releases/amd64/15.1-RELEASE/base.txz
+      - name: Verify the FreeBSD archive
+        working-directory: ${{ runner.temp }}
+        run: sha256sum --check "${GITHUB_WORKSPACE}/packaging/freebsd/base.sha256"
+      - run: mkdir freebsd
+        working-directory: ${{ runner.temp }}
+      - name: Extract the FreeBSD linker inputs
+        working-directory: ${{ runner.temp }}
+        run: tar -xJf base.txz -C freebsd ./lib ./usr/lib
+      - name: Build the Proxmox host and OPNsense guest archives
+        env:
+          FREEBSD_SYSROOT: ${{ runner.temp }}/freebsd
+          CARGO_TARGET_DIR: ${{ runner.temp }}/opnsense-build
+        run: cargo run --locked -p opnsense-package
+      - uses: actions/upload-artifact@v4
+        with:
+          name: opnsensectl-rust-release
+          if-no-files-found: error
+          path: |
+            ${{ runner.temp }}/opnsense-build/opnsensectl-linux-amd64.tar.gz
+            ${{ runner.temp }}/opnsense-build/opnsensectl-freebsd-amd64.tar.gz

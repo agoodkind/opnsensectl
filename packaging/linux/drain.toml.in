@@ -1,0 +1,2 @@
+qemu_socket = "@QEMU_SOCKET@"
+bridge_socket = "/run/transport-drain-@VMID@/bridge.sock"

@@ -1,0 +1,27 @@
+[Unit]
+Description=Expose guest applications on Unix sockets for VM %i
+After=qemu-server.service transport-drain@%i.service
+Wants=transport-drain@%i.service
+StartLimitIntervalSec=10s
+StartLimitBurst=15
+
+[Service]
+Type=simple
+ExecStart=/usr/local/bin/transport-host --config /etc/transport/%i/host.toml
+RuntimeDirectory=transport-host-%i
+RuntimeDirectoryMode=0700
+RuntimeDirectoryPreserve=restart
+UMask=0077
+Restart=always
+RestartSec=100ms
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+ProtectKernelModules=yes
+ProtectKernelTunables=yes
+ProtectControlGroups=yes
+RestrictAddressFamilies=AF_UNIX
+PrivateTmp=yes
+
+[Install]
+WantedBy=multi-user.target
