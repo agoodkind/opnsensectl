@@ -42,6 +42,62 @@ impl Setup {
 }
 
 #[test]
+fn package_retry_cannot_replace_programs_before_health_confirmation() -> Result<()> {
+    let s = Setup::new()?;
+    let transport = s.staged.with_file_name("transport");
+    let install = |bytes: &[u8]| {
+        s.releases.install_package(
+            &s.staged,
+            || anyhow::bail!("Active installation"),
+            || {
+                fs::write(&transport, bytes)?;
+                fs::write(&s.staged, bytes)?;
+                Ok(())
+            },
+        )
+    };
+    let selection = install(b"original")?;
+    for phase in [Health::Pending, Health::Trying] {
+        if phase == Health::Trying {
+            s.releases.select()?;
+        }
+        assert!(install(b"unrequested").is_err());
+        assert_eq!(fs::read(&transport)?, b"original");
+        assert_eq!(fs::read(&s.staged)?, b"original");
+        assert_eq!(s.releases.status()?.health, phase);
+    }
+    s.releases.confirm(&selection.active, &selection.active)?;
+    assert_eq!(install(b"original")?.health, Health::Verified);
+    assert_eq!(install(b"updated")?.previous, Some(selection.active));
+    Ok(())
+}
+
+#[test]
+fn resume_only_a_matching_first_install_before_startup() -> Result<()> {
+    let s = Setup::new()?;
+    let pending = s.stage(b"first")?;
+    let retry = || {
+        s.releases.install_package(
+            &s.staged,
+            || Ok(()),
+            || panic!("A retry must preserve the pending installation"),
+        )
+    };
+    let original = s.releases.status()?;
+    assert_eq!(retry()?, original);
+    fs::write(&s.staged, b"other")?;
+    assert!(retry().is_err());
+    fs::write(&s.staged, b"first")?;
+    let selected = s.releases.select()?.0;
+    assert_eq!(selected.active, pending);
+    assert!(retry().is_err());
+    s.releases.confirm(&pending, &pending)?;
+    s.stage(b"update")?;
+    assert!(retry().is_err());
+    Ok(())
+}
+
+#[test]
 fn reject_corrupt_staging_and_confirmation_by_the_old_worker() -> Result<()> {
     let s = Setup::new()?;
     let old = s.verified(b"verified")?;
