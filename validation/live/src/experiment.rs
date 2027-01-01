@@ -107,6 +107,7 @@ pub(crate) fn probe_recovery(
         };
         let (elapsed, success) = probe(kind)?;
         let time = elapsed.as_secs_f64();
+        crate::trial::observe_run(&mut replies.failed_probes, time, !success);
         if time >= WINDOW {
             break;
         }
@@ -178,6 +179,28 @@ mod tests {
         assert_eq!(lab.probes.len(), 53);
         assert!(lab.probes[..52].iter().all(|kind| *kind == Probe::Hostname));
         assert_eq!(lab.probes[52], Probe::Configuration);
+        Ok(())
+    }
+
+    #[test]
+    fn late_reply_vetoes_a_stall_without_counting_as_recovery() -> Result<()> {
+        let mut probe = 0;
+        let result = probe_recovery(|_| {
+            probe += 1;
+            let time = Duration::from_secs(129 + probe);
+            Ok((time, true))
+        })?;
+        assert_eq!(probe, 51);
+        assert_eq!(result.consecutive, 50);
+        assert!(result.recovery.is_none());
+
+        let mut replies = [(178, false), (179, false), (181, true)].into_iter();
+        let result = probe_recovery(|_| {
+            let (timestamp, success) = replies.next().unwrap();
+            Ok((Duration::from_secs(timestamp), success))
+        })?;
+        assert!(result.failed_probes.is_empty());
+        assert!(result.first_reply.is_none());
         Ok(())
     }
 

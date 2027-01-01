@@ -1,4 +1,5 @@
 //! Sample OPNsense virtual CPUs through the independent QEMU monitor.
+use crate::trial::MAX_SAMPLE_GAP as MAX_GAP;
 use anyhow::Context;
 use anyhow::Result;
 use anyhow::bail;
@@ -23,7 +24,6 @@ use std::time::SystemTime;
 use std::time::UNIX_EPOCH;
 
 const QMP: &str = "/run/qemu-server/162.qmp";
-const MAX_GAP: Duration = Duration::from_secs(3);
 const SAMPLE_PERIOD: Duration = Duration::from_millis(50);
 
 #[derive(Clone)]
@@ -182,6 +182,7 @@ pub struct Counts {
     pub samples: usize,
     pub hits: usize,
     pub tail: usize,
+    pub(crate) cpu_match_times: Vec<f64>,
 }
 
 impl Counts {
@@ -193,7 +194,12 @@ impl Counts {
             }
             counts.samples += 1;
             counts.hits += usize::from(hit);
-            counts.tail = if hit { counts.tail + 1 } else { 0 };
+            crate::trial::observe_run(
+                &mut counts.cpu_match_times,
+                (time - start).as_secs_f64(),
+                hit,
+            );
+            counts.tail = counts.cpu_match_times.len();
         }
         counts
     }
@@ -297,15 +303,55 @@ mod tests {
             samples: counts.samples,
             hits: counts.hits,
             tail: counts.tail,
+            cpu_match_times: counts.cpu_match_times,
             agent_samples: 30,
             inflight: 1,
             elapsed: WINDOW,
             qga_status: Some(GuestAgent::Unavailable),
             ..Evidence::default()
         };
-        assert_eq!(evidence.verdict(), "kernel-stall");
+        assert_eq!(evidence.verdict(), "unclassified-outage");
         evidence.qga_status = Some(GuestAgent::Responsive);
         assert_eq!(evidence.verdict(), "worker-unconfirmed");
+        Ok(())
+    }
+
+    #[test]
+    fn require_joint_cpu_agent_and_serial_evidence_through_the_deadline() -> Result<()> {
+        use crate::experiment::probe_recovery;
+        use crate::trial::observe_run;
+        let start = Instant::now();
+        let counts = Counts::since(
+            start,
+            (0..=120).map(|i| (start + Duration::from_secs(174) + SAMPLE_PERIOD * i, true)),
+        );
+        let mut probes = [174, 176, 178, 180].into_iter();
+        let replies = probe_recovery(|_| Ok((Duration::from_secs(probes.next().unwrap()), false)))?;
+        let mut evidence = Evidence {
+            samples: counts.samples,
+            hits: counts.hits,
+            tail: counts.tail,
+            cpu_match_times: counts.cpu_match_times,
+            agent_samples: 4,
+            agent_outage_times: vec![174., 176., 178., 180.],
+            inflight: 1,
+            elapsed: WINDOW,
+            qga_status: Some(GuestAgent::Unavailable),
+            replies,
+            ..Evidence::default()
+        };
+        assert_eq!(evidence.verdict(), "kernel-stall");
+
+        observe_run(&mut evidence.agent_outage_times, 180.1, false);
+        observe_run(&mut evidence.agent_outage_times, 180.2, true);
+        evidence.elapsed = 180.2;
+        assert_eq!(evidence.verdict(), "unclassified-outage");
+
+        evidence.agent_outage_times = vec![174., 176., 178., 180.];
+        evidence.cpu_match_times.retain(|&at| at >= 179.9);
+        evidence.tail = evidence.cpu_match_times.len();
+        assert_eq!(evidence.tail, 3);
+        assert_eq!(evidence.verdict(), "unclassified-outage");
         Ok(())
     }
 

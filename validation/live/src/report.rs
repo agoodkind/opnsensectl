@@ -134,8 +134,13 @@ pub fn summarize(dirs: &[PathBuf]) -> Result<Summary> {
                 report.rejected.push((path, "invalid".into()));
                 continue;
             }
-            // Early reports inferred a guest agent outage from a failed worker lookup.
-            if evidence.qga_status.is_none()
+            // Earlier results lack the observation times needed to prove overlap.
+            if matches!(
+                evidence.qga_status,
+                None | Some(crate::trial::GuestAgent::Unavailable)
+            ) && evidence.cpu_match_times.is_empty()
+                && evidence.agent_outage_times.is_empty()
+                && evidence.replies.failed_probes.is_empty()
                 && row.verdict == "kernel-stall"
                 && evidence.tail >= 3
                 && measured == "unclassified-outage"
@@ -275,10 +280,19 @@ mod tests {
         fs::write(&record, result.to_string())?;
         assert!(summarize(&dirs).is_err());
         result["qga_status"] = json!("unavailable");
-        fs::write(record, result.to_string())?;
+        fs::write(&record, result.to_string())?;
+        let without_times = summarize(&dirs)?;
+        assert_eq!(without_times.verdicts["unclassified-outage"], 1);
+        result["cpu_match_times"] = json!([177., 178., 179.]);
+        result["agent_outage_times"] = json!([177., 179.]);
+        result["failed_probes"] = json!([177., 179., 181.]);
+        fs::write(&record, result.to_string())?;
         let confirmed = summarize(&dirs)?;
         assert_eq!(confirmed.verdicts["kernel-stall"], 1);
         assert!(!confirmed.passed());
+        result["agent_outage_times"] = json!([179.]);
+        fs::write(&record, result.to_string())?;
+        assert!(summarize(&dirs).is_err());
         Ok(())
     }
 

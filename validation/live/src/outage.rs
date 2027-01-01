@@ -57,7 +57,7 @@ fn observe(dir: &Path, hostname: &str) -> Result<serde_json::Value> {
         "The recovery check ended before its deadline"
     );
     ensure!(
-        longest <= Duration::from_secs(15),
+        longest <= crate::trial::MAX_AGENT_GAP,
         "The runner stopped probing during the outage"
     );
     Ok(
