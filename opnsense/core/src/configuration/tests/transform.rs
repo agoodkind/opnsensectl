@@ -3,12 +3,9 @@ use xpath::XPath;
 
 use crate::configuration::transform;
 
-const CAPTURE: &[u8] =
-    include_bytes!("../../../../../internal/configxform/testdata/capture/prod-config-redacted.xml");
-const SUBSTITUTIONS: &[u8] =
-    include_bytes!("../../../../../internal/configxform/testdata/capture/substitutions.yaml");
-const MINIMAL: &[u8] =
-    include_bytes!("../../../../../internal/configxform/testdata/minimal-config.xml");
+const CAPTURE: &[u8] = include_bytes!("fixtures/capture/prod-config-redacted.xml");
+const SUBSTITUTIONS: &[u8] = include_bytes!("fixtures/capture/substitutions.yaml");
+const MINIMAL: &[u8] = include_bytes!("fixtures/minimal-config.xml");
 
 fn values(document: &Document<'_>, expression: &str) -> Vec<String> {
     XPath::compile(expression)

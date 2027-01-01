@@ -40,18 +40,3 @@ jobs:
 
   package:
     uses: ./.github/workflows/package.yml
-
-  go:
-    uses: agoodkind/go-makefile/.github/workflows/_ci.yml@main
-    # The reusable CI workflow runs the shared release build once per relevant
-    # push (checkout, OIDC, and attestation), and secrets: inherit forwards the
-    # signing material so that build is signed the same way a real release is.
-    permissions:
-      contents: read
-      id-token: write
-      attestations: write
-    secrets: inherit
-    with:
-      go_tool_packages: github.com/bufbuild/buf/cmd/buf@latest google.golang.org/protobuf/cmd/protoc-gen-go@v1.36.11 google.golang.org/grpc/cmd/protoc-gen-go-grpc@latest
-      release_platforms: linux/amd64 freebsd/amd64
-      cgo: false
