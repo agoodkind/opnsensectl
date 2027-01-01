@@ -108,9 +108,15 @@ pub fn agent_status() -> Result<bool> {
     Ok(sample.worker_alive)
 }
 
+struct AgentHistory {
+    samples: usize,
+    last: AgentSample,
+    outage: Vec<f64>,
+}
+
 struct Agent {
     stop: mpsc::Sender<()>,
-    task: Option<JoinHandle<Result<(usize, AgentSample)>>>,
+    task: Option<JoinHandle<Result<AgentHistory>>>,
 }
 
 impl Agent {
@@ -119,15 +125,28 @@ impl Agent {
         let (stop, rx) = mpsc::channel();
         let task = thread::spawn(move || {
             let mut samples = 0;
+            let mut outage = Vec::new();
             loop {
                 let sample = agent_sample(output)?;
                 samples += 1;
                 let mut row = serde_json::to_value(&sample)?;
-                row["at"] = start.elapsed().as_secs_f64().into();
+                let at = start.elapsed().as_secs_f64();
+                crate::trial::observe_run(
+                    &mut outage,
+                    at,
+                    sample.qga_status == GuestAgent::Unavailable,
+                );
+                row["at"] = at.into();
                 writeln!(log, "{row}")?;
                 match rx.try_recv() {
                     Err(mpsc::TryRecvError::Empty) => continue,
-                    _ => return Ok((samples, sample)),
+                    _ => {
+                        return Ok(AgentHistory {
+                            samples,
+                            last: sample,
+                            outage,
+                        });
+                    }
                 }
             }
         });
@@ -137,7 +156,7 @@ impl Agent {
         })
     }
 
-    fn finish(&mut self) -> Result<(usize, AgentSample)> {
+    fn finish(&mut self) -> Result<AgentHistory> {
         let task = self.task.take().context("Agent observer already stopped")?;
         // Join reports a guest agent error even if the observer already stopped.
         let _ = self.stop.send(());
@@ -275,13 +294,13 @@ impl<'a> Live<'a> {
 
     fn finish(mut self, replies: Recovery) -> Result<()> {
         let start = self.interrupted.context("Missing interruption time")?;
-        let (agent_samples, last_agent) = self
+        let agent = self
             .observer
             .as_mut()
             .context("Missing worker observer")?
             .finish()?;
-        let elapsed = start.elapsed().as_secs_f64();
         let counts = self.monitor.finish(start)?;
+        let elapsed = start.elapsed().as_secs_f64();
         let mut status = Vec::new();
         let mut interrupted = false;
         for client in &mut self.clients {
@@ -307,9 +326,11 @@ impl<'a> Live<'a> {
             inflight: u8::from(interrupted),
             elapsed,
             handoff: u8::from(handoff),
-            agent_alive: u8::from(last_agent.worker_alive),
-            qga_status: Some(last_agent.qga_status),
-            agent_samples,
+            agent_alive: u8::from(agent.last.worker_alive),
+            qga_status: Some(agent.last.qga_status),
+            agent_samples: agent.samples,
+            agent_outage_times: agent.outage,
+            cpu_match_times: counts.cpu_match_times,
             samples: counts.samples,
             hits: counts.hits,
             tail: counts.tail,
@@ -496,7 +517,7 @@ impl Station for Live<'_> {
             Probe::Hostname => HOSTNAME,
             Probe::Configuration => CONFIG,
         };
-        let response = output(2, cmd)?;
+        let response = output(crate::trial::PROBE_TIMEOUT, cmd)?;
         let elapsed = start.elapsed();
         let success = match kind {
             Probe::Hostname => hostname_success(&response, &self.run.lab.hostname),
